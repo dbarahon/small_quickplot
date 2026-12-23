@@ -3,10 +3,23 @@ import argparse
 import datetime as dt
 import json
 import os
+import re
 from pathlib import Path
 import shlex
 import shutil
 import subprocess
+
+# Edit these defaults, then run: tcsh launch_tuning.csh
+# Paths are relative to the working directory; command-line options override them.
+SETTINGS = {
+    'experiment': '../your_experiment',
+    'collection': 'geosgcm_surf',
+    'begdate': 'auto',
+    'enddate': 'auto',
+    'output': '../results/EXP001',
+    'observations': 'tuning_observations.json',
+    'control': None,
+}
 
 SEASONS = {
     'ANN': set(range(1, 13)), 'DJF': {12, 1, 2},
@@ -24,17 +37,59 @@ def date(s):
         raise argparse.ArgumentTypeError('Use YYYYMM') from exc
 
 
+def monthly_dates(source, collection):
+    """Find monthly NetCDF files in the selected collection."""
+    pattern = re.compile(r'\.monthly\.(\d{6})\.nc4?$')
+    dates = set()
+    for path in (source/collection).rglob('*'):
+        match = pattern.search(path.name)
+        if match and path.is_file():
+            dates.add(date(match.group(1)))
+    return sorted(dates)
+
+
+def resolve_dates(source, collection, begdate, enddate):
+    available = monthly_dates(source, collection)
+    if not available and 'auto' in (begdate, enddate):
+        raise ValueError(f'No monthly NetCDF files in {source/collection}')
+    begin = available[0] if begdate == 'auto' else date(begdate)
+    end = available[-1] if enddate == 'auto' else date(enddate)
+    if end < begin:
+        raise ValueError('End date must not precede start date')
+    if available:
+        expected = []
+        month = begin
+        while month <= end:
+            expected.append(month)
+            month = dt.datetime(month.year + (month.month == 12), month.month % 12 + 1, 1)
+        missing = set(expected) - set(available)
+        if missing:
+            raise ValueError('Missing monthly files: ' + ', '.join(
+                m.strftime('%Y%m') for m in sorted(missing)))
+    return begin, end
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('experiment', type=Path)
-    parser.add_argument('begdate', type=date)
-    parser.add_argument('enddate', type=date)
-    parser.add_argument('output', type=Path)
-    parser.add_argument('observations', type=Path)
-    parser.add_argument('control', type=Path, nargs='?')
-    parser.add_argument('--collection', default='geosgcm_surf', help='Single HISTORY collection')
+    # Retain the original positional interface for existing callers.
+    parser.add_argument('legacy', nargs='*', metavar='ARG')
+    for key in SETTINGS:
+        parser.add_argument('--'+key, help=f'Override SETTINGS[{key!r}]')
     parser.add_argument('--dry-run', action='store_true')
-    args = parser.parse_args(argv)
+    parsed = parser.parse_args(argv)
+    settings = SETTINGS.copy()
+    if parsed.legacy:
+        if len(parsed.legacy) not in (5, 6):
+            parser.error('Use five or six legacy positional arguments, or named options')
+        settings.update(zip(
+            ('experiment', 'begdate', 'enddate', 'output', 'observations', 'control'),
+            parsed.legacy))
+    settings.update({key: getattr(parsed, key) for key in SETTINGS
+                     if getattr(parsed, key) is not None})
+    args = argparse.Namespace(**settings, dry_run=parsed.dry_run)
+    for key in ('experiment', 'output', 'observations', 'control'):
+        if getattr(args, key):
+            setattr(args, key, Path(getattr(args, key)))
 
     root = Path(__file__).resolve().parent
     source = args.experiment.resolve()
@@ -45,8 +100,11 @@ def main(argv=None):
         parser.error('Output must be outside the resettable slot')
     if output.exists():
         parser.error('Output already exists; use a new experiment ID')
-    if args.enddate < args.begdate:
-        parser.error('End date must not precede start date')
+    try:
+        args.begdate, args.enddate = resolve_dates(
+            source, args.collection, args.begdate, args.enddate)
+    except (ValueError, argparse.ArgumentTypeError) as exc:
+        parser.error(str(exc))
     geosutil = os.environ.get('GEOSUTIL')
     if not geosutil:
         parser.error('Set GEOSUTIL')
@@ -84,6 +142,8 @@ def main(argv=None):
         if control is not None:
             cmd.extend(['--compare', str(control)])
         commands[season] = cmd
+    print(f'{source.name}: {args.collection}, {begin}-{end}, '
+          f'{(args.enddate.year-args.begdate.year)*12 + args.enddate.month-args.begdate.month+1} months')
     if args.dry_run:
         for season, cmd in commands.items():
             print(season, shlex.join(cmd))

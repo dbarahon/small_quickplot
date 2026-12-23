@@ -84,11 +84,24 @@ Run after the GEOS experiment and its monthly archive are complete. The tuning l
 
 Copy `tuning_observations.example.json` to `tuning_observations.json` and set the local MODIS effective-radius and IIR ice-water-path paths. Keep the local file untracked. The mappings assume MODIS radius in micrometers and IIR IWP in g m-2.
 
+Edit the `SETTINGS` block at the top of `launch_tuning.py` (experiment, output, collection, dates and observations), then run from the repository root:
+
 ```csh
-tcsh launch_tuning.csh /path/to/slot 200901 200912 \
-    /path/to/results/EXP001 tuning_observations.json --collection geosgcm_surf --dry-run
+tcsh launch_tuning.csh --dry-run
+tcsh launch_tuning.csh
 ```
+
+The default dates are both `auto`: the launcher discovers the earliest and latest monthly NetCDF files under `experiment/collection/` and rejects missing months within the selected range. Set either date to `YYYYMM` to limit the range. File names alone do not establish that a month is complete; run verification after the archive finishes.
+
+An agent can override individual settings without changing the launcher:
+
+```csh
+tcsh launch_tuning.csh --experiment ../slot2 --output ../results/EXP002 \
+    --collection geosgcm_surf --begdate auto --enddate auto --dry-run
+```
+
+All settings have matching named options (including `--control` and `--observations`). The original positional interface remains supported.
 
 For total precipitation, include `'TPREC', 'MOIST',` in the selected HISTORY fields before running GEOS. Liquid precipitation exports PLS and PCU are not substituted for TPREC.
 
-Remove `--dry-run` to submit; optionally pass a control experiment directory after the observations file. The original `launch_jja.csh` also accepts these arguments (with no arguments it retains the standard workflow). The output directory must not already exist or be inside the slot. Verify all seasonal jobs and summaries before resetting the slot. Observation comparisons can fall back to calendar-month climatology, as documented in the summaries.
+Remove `--dry-run` to submit; optionally set `control` or pass `--control /path/to/control`. The original `launch_jja.csh` also accepts these arguments (with no arguments it retains the standard workflow). The output directory must not already exist or be inside the slot. Verify all seasonal jobs and summaries before resetting the slot. Observation comparisons can fall back to calendar-month climatology, as documented in the summaries.

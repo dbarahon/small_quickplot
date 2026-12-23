@@ -1,0 +1,77 @@
+"""Test monthly discovery and launcher settings without Slurm."""
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import launch_tuning as launcher
+
+
+class LauncherTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.exp = self.root/'slot'
+        self.collection = self.exp/'geosgcm_surf'
+        self.collection.mkdir(parents=True)
+        (self.exp/'HISTORY.rc').touch()
+        (self.collection/'xdf.tabl').touch()
+        self.obs = self.root/'observations.json'
+        self.obs.write_text(json.dumps({'verification': {'MODIS_REFF': {}, 'IIR_IWP': {}}}))
+        self.settings = dict(launcher.SETTINGS, experiment=str(self.exp),
+                             output=str(self.root/'results'), observations=str(self.obs))
+        for year, month in [(2009, m) for m in range(6, 13)] + [(2010, m) for m in range(1, 6)]:
+            (self.collection/f'slot.geosgcm_surf.monthly.{year}{month:02d}.nc4').touch()
+
+    def test_auto_and_explicit(self):
+        begin, end = launcher.resolve_dates(self.exp, 'geosgcm_surf', 'auto', 'auto')
+        self.assertEqual((begin.strftime('%Y%m'), end.strftime('%Y%m')), ('200906', '201005'))
+        begin, end = launcher.resolve_dates(self.exp, 'geosgcm_surf', '200909', 'auto')
+        self.assertEqual(begin.strftime('%Y%m'), '200909')
+        self.assertEqual(end.strftime('%Y%m'), '201005')
+
+    def test_gap(self):
+        (self.collection/'slot.geosgcm_surf.monthly.200910.nc4').unlink()
+        with self.assertRaisesRegex(ValueError, '200910'):
+            launcher.resolve_dates(self.exp, 'geosgcm_surf', 'auto', 'auto')
+
+    def test_missing_collection(self):
+        with self.assertRaisesRegex(ValueError, 'No monthly'):
+            launcher.resolve_dates(self.exp, 'other', 'auto', 'auto')
+
+    def dry_run(self, argv):
+        stream = io.StringIO()
+        with patch.dict(launcher.SETTINGS, self.settings), patch.dict(os.environ, {'GEOSUTIL': str(self.root)}), contextlib.redirect_stdout(stream):
+            self.assertEqual(launcher.main([*argv, '--dry-run']), 0)
+        self.assertFalse((self.root/'results').exists())
+        return stream.getvalue()
+
+    def test_defaults(self):
+        out = self.dry_run([])
+        self.assertIn('200906-201005, 12 months', out)
+        self.assertEqual(out.count('sbatch'), 5)
+
+    def test_named_overrides(self):
+        out = self.dry_run(['--begdate', '200906', '--enddate', '200908'])
+        self.assertIn('200906-200908, 3 months', out)
+        self.assertEqual(out.count('sbatch'), 2)
+
+    def test_collection_override(self):
+        other = self.exp/'other'
+        other.mkdir()
+        (other/'slot.other.monthly.201001.nc4').touch()
+        out = self.dry_run(['--collection', 'other'])
+        self.assertIn('other, 201001-201001, 1 months', out)
+
+    def test_legacy(self):
+        out = self.dry_run([str(self.exp), '200906', '200908', str(self.root/'results'), str(self.obs)])
+        self.assertIn('200906-200908, 3 months', out)
+
+
+if __name__ == '__main__':
+    unittest.main()
