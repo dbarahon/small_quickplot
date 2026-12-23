@@ -8,6 +8,7 @@ from pathlib import Path
 import shlex
 import shutil
 import subprocess
+from tuning_selection import comparison_selection
 
 # Edit these defaults, then run: tcsh launch_tuning.csh
 # Paths are relative to the working directory; command-line options override them.
@@ -19,6 +20,7 @@ SETTINGS = {
     'output': '../results/EXP001',
     'observations': 'tuning_observations.json',
     'control': None,
+    'levels': '850',
 }
 
 SEASONS = {
@@ -110,8 +112,14 @@ def main(argv=None):
         parser.error('Set GEOSUTIL')
     geosutil = str(Path(geosutil).resolve())
     config = json.loads(args.observations.read_text())
-    if not {'MODIS_REFF', 'IIR_IWP'} <= set(config.get('verification', {})):
-        parser.error('Observation config must define MODIS_REFF and IIR_IWP')
+    try:
+        selection = comparison_selection(config)
+    except ValueError as exc:
+        parser.error(str(exc))
+    required = {'MODIS_REFF', 'IIR_IWP'} & {n for refs in selection.values() for n in refs}
+    missing = required - set(config.get('verification', {}))
+    if missing:
+        parser.error('Observation config must define ' + ', '.join(sorted(missing)))
     control = args.control.resolve() if args.control else None
     if control is not None and not (control/'HISTORY.rc').is_file():
         parser.error('Missing control HISTORY.rc')
@@ -132,12 +140,12 @@ def main(argv=None):
             continue
         cmd = [
             'sbatch', '--parsable', '--job-name=verify_'+season,
-            '--output='+str(output/'slurm_%j.out'), 'gcm_python.j',
-            str(source), args.collection, season, begin, end, '850,500,250',
+            '--output='+str(output/'logs'/('slurm_'+season+'_%j.out')), 'gcm_python.j',
+            str(source), args.collection, season, begin, end, args.levels,
             '--geosutil', geosutil, '--verification-root', verify_root,
-            '--special-plots', '--config', str(output/'observations.json'),
+            '--tuning', '--config', str(output/'observations.json'),
             '--verification-period', 'SRB:198307:200506', '--verification-climatology', 'SRB',
-            '--output', str(output/season),
+            '--output', str(output),
         ]
         if control is not None:
             cmd.extend(['--compare', str(control)])
@@ -150,11 +158,13 @@ def main(argv=None):
         return 0
 
     output.mkdir(parents=True, exist_ok=False)
+    (output/'plots').mkdir()
+    (output/'logs').mkdir()
     shutil.copy2(args.observations, output/'observations.json')
     for name in ('HISTORY.rc', 'AGCM.rc', 'CAP.rc'):
         if (source/name).is_file():
             shutil.copy2(source/name, output/name)
-    with (output/'job_ids.tsv').open('x') as ledger:
+    with (output/'logs'/'job_ids.tsv').open('x') as ledger:
         ledger.write('season\tjob_id\n')
         ledger.flush()
         for season, cmd in commands.items():
@@ -167,7 +177,7 @@ def main(argv=None):
                 print(f'{season}: submission failed: {exc}')
                 if getattr(exc, 'stderr', None):
                     print(exc.stderr)
-                print(f'Consult {output}/job_ids.tsv and Slurm before retrying.')
+                print(f'Consult {output}/logs/job_ids.tsv and Slurm before retrying.')
                 return 1
             ledger.write(f'{season}\t{job_id}\n')
             ledger.flush()

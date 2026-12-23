@@ -55,6 +55,10 @@ class LauncherTests(unittest.TestCase):
         out = self.dry_run([])
         self.assertIn('200906-201005, 12 months', out)
         self.assertEqual(out.count('sbatch'), 5)
+        self.assertIn('/results/logs/slurm_ANN_%j.out', out)
+        self.assertIn('--tuning', out)
+        self.assertNotIn('/results/ANN', out)
+        self.assertNotIn('--special-plots', out)
 
     def test_named_overrides(self):
         out = self.dry_run(['--begdate', '200906', '--enddate', '200908'])
@@ -68,6 +72,15 @@ class LauncherTests(unittest.TestCase):
         out = self.dry_run(['--collection', 'other'])
         self.assertIn('other, 201001-201001, 1 months', out)
 
+    def test_output_layout(self):
+        with patch.dict(launcher.SETTINGS, self.settings), patch.dict(os.environ, {'GEOSUTIL': str(self.root)}), patch('launch_tuning.subprocess.run') as run:
+            run.return_value.stdout = '123'
+            self.assertEqual(launcher.main([]), 0)
+        output = self.root/'results'
+        self.assertTrue((output/'plots').is_dir())
+        self.assertTrue((output/'logs'/'job_ids.tsv').is_file())
+        self.assertFalse((output/'ANN').exists())
+
     def test_legacy(self):
         out = self.dry_run([str(self.exp), '200906', '200908', str(self.root/'results'), str(self.obs)])
         self.assertIn('200906-200908, 3 months', out)
@@ -75,3 +88,4 @@ class LauncherTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+

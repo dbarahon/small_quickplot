@@ -133,3 +133,18 @@ def test_binary_template_endian_and_missing(tmp_path):
     assert float(a[0,0,0])==3
     assert np.isnan(a[0,0,1])
     assert float(a[1,1,0])==1
+
+
+def test_tuning_shared_seasonal_output(tmp_path):
+    source=experiment(tmp_path/'model'); folder=tmp_path/'rc'; folder.mkdir()
+    data=np.full((3,3,4),2,dtype='<f4'); data.tofile(tmp_path/'rain.bin')
+    (tmp_path/'rain.tabl').write_text('dset ^rain.bin\nundef -9999\noptions little_endian\nxdef 4 linear 0 90\nydef 3 linear -60 60\nzdef 1 linear 1 1\ntdef 3 linear 00z01jun2009 1mo\nvars 1\nprec 0 99 rain\nendvars\n')
+    for dataset in ('GPCP','ERA5'):
+        (folder/f'VERIFICATION.{dataset}.rc').write_text("filename: 'VERIFICATION/rain.tabl'\nfiletype: 'BIN'\nfields: 'TPREC', 'MOIST', 'prec', 1 ,\n::\n")
+    out=tmp_path/'verification'
+    for season in ('ANN','JJA'):
+        assert main(['--source',str(source),'--collections','surf','--variables','precip','--begdate','200906','--enddate','200908','--season',season,'--verification-dir',str(folder),'--verification-root',str(tmp_path),'--output',str(out),'--tuning','--execute'])==0
+        assert (out/f'summary_{season}.json').is_file()
+    assert {p.name for p in (out/'plots').glob('*.png')} == {
+        f'surf_precip_map_vs_GPCP{profile}_{season}.png'
+        for season in ('ANN','JJA') for profile in ('','_profile')}
