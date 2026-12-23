@@ -20,7 +20,7 @@ KNOWN_UNITS={**{k:'W m-2' for k in RADIATION+[('OSR','SOLAR'),('OSRCLR','SOLAR')
 KNOWN_UNITS.update({(v,'IRRAD'):'W m-2' for v in ('SFCDWNC','SFCDWN','SFCUP','SFCUPC','OLCC5')})
 KNOWN_UNITS.update({(v,'SOLAR'):'W m-2' for v in ('SLRSFC','SLRSF','RSRS','RSCS')})
 KNOWN_UNITS.update({(v,'MOIST'):'kg m-2 s-1' for v in ('CN_PRCP','LS_PRCP','AN_PRCP','TPREC')})
-KNOWN_UNITS.update({('LWP','MOIST'):'kg m-2',('TLWP','AGCM'):'kg m-2',('TQR','AGCM'):'kg m-2'})
+KNOWN_UNITS.update({('LWP','MOIST'):'kg m-2',('IWP','MOIST'):'kg m-2',('TLWP','AGCM'):'kg m-2',('TQR','AGCM'):'kg m-2'})
 
 
 def units_text(s):
@@ -81,11 +81,17 @@ def calculate(source,name,preferred=None):
 def compatible(a,b):
     ua,ub=units_text(a.attrs.get('units','')),units_text(b.attrs.get('units',''))
     synonyms={'w/m2':'wm-2','m/s':'ms-1','kg/kg':'kgkg-1','kg/m2':'kgm-2','dimensionless':'1','fraction':'1','kelvin':'k'}
+    synonyms.update({k:'um' for k in ('micron','microns','micrometer','micrometers','micrometre','micrometres','\u00b5m','\u03bcm')})
+    synonyms.update({'g/m2':'gm-2'})
     ua,ub=synonyms.get(ua,ua),synonyms.get(ub,ub)
     if not ua or not ub: raise ValueError('Comparison requires known units on both fields; set manifest units')
     if ua==ub: return b
     if ua in ('kgm-2s-1','kg/m2/s') and ub=='mm/day': b=b/86400
     elif ua=='mm/day' and ub in ('kgm-2s-1','kg/m2/s'): b=b*86400
+    elif (ua,ub)==('um','m'): b=b*1e6
+    elif (ua,ub)==('m','um'): b=b*1e-6
+    elif (ua,ub)==('kgm-2','gm-2'): b=b*1e-3
+    elif (ua,ub)==('gm-2','kgm-2'): b=b*1e3
     elif (ua,ub)==('pa','hpa'): b=b*100
     elif (ua,ub)==('hpa','pa'): b=b/100
     elif (ua,ub)==('1','%'): b=b/100

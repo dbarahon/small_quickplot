@@ -1,0 +1,27 @@
+{
+  "verification": {
+    "MODIS_REFF": {
+      "MDSCLDSZWTR:SATSIM": {
+        "path": "/path/to/MYD08_M3_REff.nc",
+        "variable": "Cloud_Effective_Radius_Liquid_Mean_Mean",
+        "units": "um",
+        "mask_gt": 0
+      },
+      "MDSCLDSZICE:SATSIM": {
+        "path": "/path/to/MYD08_M3_REff.nc",
+        "variable": "Cloud_Effective_Radius_Ice_Mean_Mean",
+        "units": "um",
+        "mask_gt": 0
+      }
+    },
+    "IIR_IWP": {
+      "IWP:MOIST": {
+        "path": "/path/to/Ice_Water_Path_Mean_IIR.nc",
+        "variable": "Ice_Water_Path_Mean_IIR",
+        "scale": 0.001,
+        "clip_min": 0,
+        "units": "kg m-2"
+      }
+    }
+  }
+}

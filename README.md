@@ -77,3 +77,16 @@ python3 -m pytest tests -q
 ## Notes
 
 The code reads GEOS HISTORY metadata and supports standard pressure-level fields. Verification uses the installed VERIFICATION resource catalog, with MERRA-2/ERA5 handling. Unavailable comparisons and errors are reported in `summary.json` and logs. No original GEOS QuickPlot files are modified.
+
+## Tuning experiments
+
+Run after the GEOS experiment and its monthly archive are complete. The tuning launcher reads the single `geosgcm_surf` collection, submits annual and seasonal verification jobs, and archives the configuration and Slurm IDs outside the reusable GEOS slot.
+
+Copy `tuning_observations.example.json` to `tuning_observations.json` and set the local MODIS effective-radius and IIR ice-water-path paths. Keep the local file untracked. The mappings assume MODIS radius in micrometers and IIR IWP in g m-2.
+
+```csh
+tcsh launch_tuning.csh /path/to/slot 200901 200912 \
+    /path/to/results/EXP001 tuning_observations.json --dry-run
+```
+
+Remove `--dry-run` to submit; optionally pass a control experiment directory after the observations file. The original `launch_jja.csh` also accepts these arguments (with no arguments it retains the standard workflow). The output directory must not already exist or be inside the slot. Verify all seasonal jobs and summaries before resetting the slot. Observation comparisons can fall back to calendar-month climatology, as documented in the summaries.

@@ -173,6 +173,11 @@ class Observation:
             else:
                 files=descriptor_files(path,window) if path.suffix.lower() in ('.tabl','.ddf') else sorted(glob.glob(str(path)))
                 a=read_files(files,e['variable'],*window)
+            # Apply retrieval validity rules before averaging or checking overlap.
+            attrs=a.attrs.copy()
+            if 'mask_gt' in e: a=a.where(a>e['mask_gt'])
+            if 'clip_min' in e: a=a.clip(min=e['clip_min'])
+            a.attrs=attrs
             # Missing files / entirely undefined timesteps must not count as overlap.
             return a.dropna('time',how='all')
         fallback=False
@@ -212,7 +217,7 @@ class Observation:
 
 
 def catalog(folder,root,window,manifest=None,extra_rcs=()):
-    sources={}; allowed={'MERRA-2','MERRA2','ERA5'}
+    sources={}; allowed={'MERRA-2','MERRA2','ERA5','MODIS_REFF','IIR_IWP'}
     if folder:
         for rc in sorted(Path(folder).glob('VERIFICATION.*.rc')):
             name=rc.name[len('VERIFICATION.'):-3]; allowed.add(name)
@@ -222,7 +227,7 @@ def catalog(folder,root,window,manifest=None,extra_rcs=()):
         if name not in {'MERRA-2','MERRA2','ERA5'}: raise ValueError('Extra RCs are restricted to MERRA-2 and ERA5')
         sources[name]=Observation(name,rc_entries(rc,root),window)
     for name,entries in (manifest or {}).items():
-        if name not in allowed: raise ValueError('Verification dataset not in installed folder or MERRA-2/ERA5: '+name)
+        if name not in allowed: raise ValueError('Verification dataset not in installed folder or supported custom sources: '+name)
         parsed={tuple(k.split(':')):v for k,v in entries.items()}
         if name in sources: sources[name].entries.update(parsed)
         else: sources[name]=Observation(name,parsed,window)

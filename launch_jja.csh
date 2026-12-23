@@ -1,4 +1,8 @@
 #!/bin/csh -f
+# Arguments select the tuning workflow; no arguments retain standard QuickPlot.
+if ( $#argv > 0 ) then
+    exec python3 launch_tuning.py $argv:q
+endif
 # Run from the repository root with cloudnet311 activated and GEOSUTIL set.
 # Edit settings here, then run: tcsh launch_jja.csh
 
