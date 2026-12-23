@@ -80,13 +80,15 @@ The code reads GEOS HISTORY metadata and supports standard pressure-level fields
 
 ## Tuning experiments
 
-Run after the GEOS experiment and its monthly archive are complete. The tuning launcher reads the single `geosgcm_surf` collection, submits annual and seasonal verification jobs, and archives the configuration and Slurm IDs outside the reusable GEOS slot.
+Run after the GEOS experiment and its monthly archive are complete. The tuning launcher runs all standard QuickPlot diagnostics and verification for one HISTORY collection (default `geosgcm_surf`), including ISCCP cloud fractions when the installed catalog provides them. MODIS effective radii and IIR ice water path are additional comparisons. It submits annual and seasonal jobs and archives configuration and Slurm IDs outside the reusable GEOS slot.
 
 Copy `tuning_observations.example.json` to `tuning_observations.json` and set the local MODIS effective-radius and IIR ice-water-path paths. Keep the local file untracked. The mappings assume MODIS radius in micrometers and IIR IWP in g m-2.
 
 ```csh
 tcsh launch_tuning.csh /path/to/slot 200901 200912 \
-    /path/to/results/EXP001 tuning_observations.json --dry-run
+    /path/to/results/EXP001 tuning_observations.json --collection geosgcm_surf --dry-run
 ```
+
+For total precipitation, include `'TPREC', 'MOIST',` in the selected HISTORY fields before running GEOS. Liquid precipitation exports PLS and PCU are not substituted for TPREC.
 
 Remove `--dry-run` to submit; optionally pass a control experiment directory after the observations file. The original `launch_jja.csh` also accepts these arguments (with no arguments it retains the standard workflow). The output directory must not already exist or be inside the slot. Verify all seasonal jobs and summaries before resetting the slot. Observation comparisons can fall back to calendar-month climatology, as documented in the summaries.

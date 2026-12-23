@@ -54,15 +54,17 @@ def calculate(source,name,preferred=None):
         result.attrs['long_name']='Cloud liquid water path' if name=='lwp' else 'Total liquid water path (cloud + rain)'
         return result
     if name=='precip':
-        # Observations usually provide total precipitation directly.
+        # Prefer the total export; it also includes shallow convection in GEOS.
         try:
-            arrays=[precipitation(field(source,k,preferred)) for k in RECIPES[name]]
-        except (KeyError, FileNotFoundError, ValueError) as component_error:
+            total=precipitation(field(source,('TPREC','MOIST'),preferred))
+            total.attrs['long_name']='Total precipitation'
+            return total
+        except (KeyError, FileNotFoundError, ValueError) as total_error:
             try:
-                return precipitation(field(source,('TPREC','MOIST'),preferred))
-            except (KeyError, FileNotFoundError, ValueError) as total_error:
-                raise ValueError(f'Precipitation components unavailable: {component_error}; '
-                                 f'TPREC fallback unavailable: {total_error}') from total_error
+                arrays=[precipitation(field(source,k,preferred)) for k in RECIPES[name]]
+            except (KeyError, FileNotFoundError, ValueError) as component_error:
+                raise ValueError(f'TPREC unavailable: {total_error}; '
+                                 f'precipitation components unavailable: {component_error}') from component_error
         arrays=xr.align(*arrays,join='exact'); result=sum(arrays)
         result.attrs['units']='mm/day'
     else:

@@ -12,10 +12,7 @@ SEASONS = {
     'ANN': set(range(1, 13)), 'DJF': {12, 1, 2},
     'MAM': {3, 4, 5}, 'JJA': {6, 7, 8}, 'SON': {9, 10, 11}
 }
-VARIABLES = [
-    'olrcf', 'osrcf', 'OLR', 'OSR', 'CLDTT', 'CLDHI', 'CLDMD', 'CLDLO',
-    'LWP', 'IWP', 'MDSCLDSZWTR', 'MDSCLDSZICE', 'T2M', 'TROPT',
-]
+
 
 
 def date(s):
@@ -35,6 +32,7 @@ def main(argv=None):
     parser.add_argument('output', type=Path)
     parser.add_argument('observations', type=Path)
     parser.add_argument('control', type=Path, nargs='?')
+    parser.add_argument('--collection', default='geosgcm_surf', help='Single HISTORY collection')
     parser.add_argument('--dry-run', action='store_true')
     args = parser.parse_args(argv)
 
@@ -77,10 +75,11 @@ def main(argv=None):
         cmd = [
             'sbatch', '--parsable', '--job-name=verify_'+season,
             '--output='+str(output/'slurm_%j.out'), 'gcm_python.j',
-            str(source), 'geosgcm_surf', season, begin, end, '850,500,250',
+            str(source), args.collection, season, begin, end, '850,500,250',
             '--geosutil', geosutil, '--verification-root', verify_root,
-            '--no-zonal', '--config', str(output/'observations.json'),
-            '--output', str(output/season), '--variables', *VARIABLES,
+            '--special-plots', '--config', str(output/'observations.json'),
+            '--verification-period', 'SRB:198307:200506', '--verification-climatology', 'SRB',
+            '--output', str(output/season),
         ]
         if control is not None:
             cmd.extend(['--compare', str(control)])

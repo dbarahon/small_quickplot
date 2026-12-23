@@ -1,6 +1,6 @@
 import numpy as np
 import xarray as xr
-from diagnostics import compatible
+from diagnostics import calculate, compatible
 from verification import Observation, catalog
 
 
@@ -30,3 +30,13 @@ def test_radius_units():
     a=xr.DataArray([10.],attrs={'units':'microns'})
     b=xr.DataArray([1e-5],attrs={'units':'m'})
     assert np.allclose(compatible(a,b),a)
+
+
+def test_precip_prefers_total_export():
+    class Source:
+        def get(self,key,preferred=None):
+            value = 4.0 if key == ('TPREC','MOIST') else 1.0
+            return xr.DataArray([value/86400],attrs={'units':'kg m-2 s-1'})
+    result=calculate(Source(),'precip')
+    assert np.isclose(result.item(),4.0)
+    assert result.attrs['units']=='mm/day'
