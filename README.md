@@ -104,7 +104,7 @@ All settings have matching named options (including `--control` and `--observati
 
 For total precipitation, include `'TPREC', 'MOIST',` in the selected HISTORY fields before running GEOS. Liquid precipitation exports PLS and PCU are not substituted for TPREC.
 
-Remove `--dry-run` to submit; optionally set `control` or pass `--control /path/to/control`. The original `launch_jja.csh` also accepts these arguments (with no arguments it retains the standard workflow). The output directory must not already exist or be inside the slot. Verify all seasonal jobs and summaries before resetting the slot.
+Remove `--dry-run` to submit; optionally set `control` or pass `--control /path/to/control`. The original `launch_jja.csh` also accepts these arguments (with no arguments it retains the standard workflow). The output directory must not already exist or be inside the slot, unless explicitly re-verifying the same archived experiment with `--refresh`. Verify all seasonal jobs and summaries before resetting the slot. To regenerate verification in the same experiment results directory, use `tcsh launch_tuning.csh --refresh` (with the same experiment, collection and dates); the launcher confirms previous job termination and preserves archived model configuration.
 
 All seasons share `EXP/plots/` (e.g. `geosgcm_surf_precip_map_vs_GPCP_JJA.png`) and `EXP/logs/` (Slurm output and `job_ids.tsv`). The root retains configuration snapshots and separate `plan_ANN.json`, `summary_ANN.json`, etc. The default set produces at most 17 plots per season (16 comparisons plus the GPCP zonal profile), or 85 for a full year. Explicit controls add comparisons.
 

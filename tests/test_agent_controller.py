@@ -24,18 +24,21 @@ class AgentTests(unittest.TestCase):
                         observations=str(self.root/'observations.json'))
         self.cfg['groups']={'toa':{'weight':100,'floor':.1,'pairs':{'OLR_IRRAD':'CERES_EBAF'}}}
         self.cfg['season_weights']={'ANN':1.}
+        initial=self.root/'initial'
+        initial.mkdir()
+        (initial/'cap_restart').write_text('20090601 000000\n')
+        (initial/'moist_internal_rst').write_text('restart')
+        slot=self.root/self.cfg['slots'][0]
+        slot.mkdir()
+        (slot/'CAP.rc').write_text('END_DATE: 20100601 000000\n')
         self.ctl=c.Controller(self.cfg)
         self.ctl.state_dir.mkdir()
-        self.ctl.restart_dir.mkdir()
-        (self.ctl.restart_dir/'cap_restart').write_text('20090601 000000\n')
-        (self.ctl.restart_dir/'moist_internal_rst').write_text('restart')
-        self.ctl.template.parent.mkdir(parents=True)
+        self.ctl.template.parent.mkdir(parents=True,exist_ok=True)
         self.ctl.template.write_text('CLDMICR_OPTION: MGB2_2M\nMGVERSION: 3\n')
         self.ctl.obs.write_text('{}')
         self.ctl.reset_script.parent.mkdir()
         self.ctl.reset_script.write_text('echo done\n')
         self.slot=self.ctl.slots[0]
-        self.slot.mkdir()
         for name in ('AGCM.rc','GEOSgcm.x','HISTORY.rc','gcm_run.j'):
             (self.slot/name).write_text('x\n')
         (self.slot/'CAP.rc').write_text('END_DATE: 20100601 000000\n')
@@ -44,6 +47,7 @@ class AgentTests(unittest.TestCase):
         self.evidence.mkdir()
         (self.evidence/'AGCM.rc').write_text('CLDMICR_OPTION: MGB2_2M\nWBFFACTOR: 0.1\n')
         self.state={'batches':[{'experiments':[self.eid],'config':self.cfg,
+             'months':self.ctl.months,'final_date':self.ctl.final_date,
              'template_sha256':c.digest(self.ctl.template),
              'registry_sha256':c.digest(ROOT/'tuning_agent/tuning_parameters.json'),
              'observations_sha256':c.digest(self.ctl.obs),
@@ -57,6 +61,19 @@ class AgentTests(unittest.TestCase):
             'task':'geosgcm_surf_OLR_IRRAD_map_vs_CERES_EBAF','state':'ok',
             'months':[200906],'reference_period':['200906','201005'],'climatology':False,
             'metrics':{'bias':bias,'rmse':rmse,'valid_cells':count,'model_mean':242,'reference_mean':240}}]})
+
+    def test_dates_inferred_from_restart_and_cap(self):
+        self.assertNotIn('begdate',self.cfg)
+        self.assertNotIn('enddate',self.cfg)
+        self.assertEqual(self.ctl.months[0],'200906')
+        self.assertEqual(self.ctl.months[-1],'201005')
+        self.assertEqual(self.ctl.final_date,'20100601')
+        (self.ctl.restart_dir/'cap_restart').write_text('20120901 000000\n')
+        (self.slot/'CAP.rc').write_text('END_DATE: 20130901 000000\n')
+        other=c.Controller(self.cfg)
+        self.assertEqual(other.months[0],'201209')
+        self.assertEqual(other.months[-1],'201308')
+        self.assertEqual(other.baseline,self.root/'results'/'EXP001')
 
     def test_scoring_coverage_and_missing(self):
         self.summary(self.ctl.baseline,2,5)
@@ -130,3 +147,4 @@ class AgentTests(unittest.TestCase):
 
 if __name__=='__main__':
     unittest.main()
+

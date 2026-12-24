@@ -102,6 +102,22 @@ def months_between(begin, end):
     return result, month.strftime('%Y%m%d')
 
 
+def campaign_dates(initial_restart, cap_file):
+    start = dt.datetime.strptime(restart_stamp(initial_restart),'%Y%m%d')
+    cap = Path(cap_file).read_text()
+    match = re.search(r'(?mi)^\s*END_DATE\s*:\s*(\d{8})(?:\s+(\d{6}))?',cap)
+    if not match:
+        raise ValueError(f'Cannot read END_DATE: {cap_file}')
+    end = dt.datetime.strptime(match[1],'%Y%m%d')
+    if start.day!=1 or end.day!=1 or (match[2] and match[2]!='000000') or end<=start:
+        raise ValueError('Initial restart and CAP END_DATE must delimit full calendar months')
+    last = end-dt.timedelta(days=1)
+    months, final = months_between(start.strftime('%Y%m'),last.strftime('%Y%m'))
+    if len(months)!=12:
+        raise ValueError(f'Expected one year; cap_restart and CAP.rc define {len(months)} months')
+    return months, final
+
+
 def monthly_inventory(slot, collection):
     pattern = re.compile(r'\.monthly\.(\d{6})\.nc4?$')
     inventory = {}
@@ -136,9 +152,7 @@ class Controller:
         self.restart_dir = Path(config['restart_dir']).resolve()
         self.obs = (REPO/config['observations']).resolve()
         self.registry = read_json(HERE/'tuning_parameters.json')
-        self.months, self.final_date = months_between(config['begdate'],config['enddate'])
-        if len(self.months)!=12:
-            raise ValueError('Tuning requires exactly twelve months')
+        self.months, self.final_date = campaign_dates(self.restart_dir/'cap_restart', self.slots[0]/'CAP.rc')
         if self.baseline_source in self.slots or any(p.is_relative_to(s) for p in (self.results,self.state_dir,self.baseline,self.template,self.reset_script) for s in self.slots):
             raise ValueError('Baseline, reset script, state and reference template must be outside reusable slots')
         if not self.baseline.is_relative_to(self.results):
@@ -184,8 +198,8 @@ class Controller:
             if other!=slot and re.search(r'(?<![\w])'+re.escape(other.name)+r'(?![\w])',script):
                 raise ValueError(f'{slot.name}/gcm_run.j references another slot: {other.name}')
         cap = (slot/'CAP.rc').read_text()
-        m = re.search(r'(?mi)^\s*END_DATE\s*:\s*(\d{8})',cap)
-        if not m or m[1]!=self.final_date:
+        m = re.search(r'(?mi)^\s*END_DATE\s*:\s*(\d{8})(?:\s+(\d{6}))?',cap)
+        if not m or m[1]!=self.final_date or (m[2] and m[2]!='000000'):
             raise ValueError(f'{slot.name}: CAP.rc END_DATE must be {self.final_date}')
 
     def preflight(self):
@@ -224,20 +238,34 @@ class Controller:
             return False, 'final cap_restart date not reached'
         return True,'all twelve months and final cap_restart present'
 
-    def verify_command(self,source,output):
-        return [sys.executable,str(REPO/'launch_tuning.py'),'--experiment',str(source),
-                '--collection',self.config['collection'],'--begdate',self.config['begdate'],
-                '--enddate',self.config['enddate'],'--output',str(output),'--observations',str(self.obs),
+    def verify_command(self,source,output,refresh=False):
+        cmd = [sys.executable,str(REPO/'launch_tuning.py'),'--experiment',str(source),
+                '--collection',self.config['collection'],'--begdate',self.months[0],
+                '--enddate',self.months[-1],'--output',str(output),'--observations',str(self.obs),
                 '--levels',self.config['levels']]
+        if refresh:
+            cmd.append('--refresh')
+        return cmd
 
     def baseline_submit(self,execute):
-        if self.baseline.exists():
+        refresh = self.baseline.exists()
+        if refresh:
             status, reason = self.verifier_status(self.baseline,queue())
             print(f'Baseline: {status}: {reason}')
+            if status=='verifying':
+                return
             if status=='complete':
-                evaluate(self.config,self.baseline,self.baseline)
-                print('Baseline score is available')
-            return
+                try:
+                    evaluate(self.config,self.baseline,self.baseline)
+                    if digest(self.baseline/'observations.json')!=digest(self.obs):
+                        raise ValueError('Observation config changed')
+                except (ValueError,OSError) as exc:
+                    print(f'Baseline needs refreshed verification: {exc}')
+                else:
+                    print('Baseline score is available')
+                    return
+            if self.state()['batches']:
+                raise ValueError('Cannot refresh baseline after campaign submissions; stop for review')
         if not self.baseline_source.is_dir() or not self.template.is_file():
             raise ValueError('Baseline source or archived template missing')
         if digest(self.baseline_source/'AGCM.rc')!=digest(self.template):
@@ -247,11 +275,11 @@ class Controller:
         done, reason = self.complete_model(self.baseline_source)
         if not done:
             raise ValueError('Baseline not ready: '+reason)
-        cmd = self.verify_command(self.baseline_source,self.baseline)
+        cmd = self.verify_command(self.baseline_source,self.baseline,refresh=refresh)
         if not execute:
             print(shlex.join(cmd)+' --dry-run')
             return
-        # Existing output or partial job ledger is never silently retried.
+        # Refresh must pass the launcher's prior-job and snapshot checks.
         print(command(cmd,cwd=REPO,env=self.env),end='')
 
     def verifier_status(self,output,jobs):
@@ -293,7 +321,7 @@ class Controller:
                 raise ValueError('Template or registry changed since campaign start; stop for review')
             if first.get('reset_sha256')!=digest(self.reset_script) or first.get('initial_cap_sha256')!=digest(self.restart_dir/'cap_restart'):
                 raise ValueError('Reset script or initial cap_restart changed; stop for review')
-            if first.get('config')!=self.config:
+            if first.get('config')!=self.config or first.get('months')!=self.months or first.get('final_date')!=self.final_date:
                 raise ValueError('Campaign config changed; stop for review')
         if len(state['batches'])>=self.config['max_batches']:
             raise ValueError('Campaign batch limit reached')
@@ -331,6 +359,8 @@ class Controller:
             self.results.mkdir(parents=True,exist_ok=True)
             manifest = {'experiments':[e for e,_,_ in prepared],
                         'config':self.config,
+                        'months':self.months,
+                        'final_date':self.final_date,
                         'approved_ranges_and_budget':True,
                         'created':dt.datetime.now(dt.timezone.utc).isoformat(),
                         'template_sha256':digest(self.template),
@@ -360,7 +390,7 @@ class Controller:
                 ('observations_sha256',self.obs),('reset_sha256',self.reset_script),
                 ('initial_cap_sha256',self.restart_dir/'cap_restart'))):
             raise RuntimeError('Campaign input changed before reset')
-        if batch.get('config')!=self.config:
+        if batch.get('config')!=self.config or batch.get('months')!=self.months or batch.get('final_date')!=self.final_date:
             raise RuntimeError('Campaign config changed before reset')
         if slot_jobs(slot,queue()):
             raise RuntimeError('Slot has active jobs: '+str(slot))
@@ -581,3 +611,4 @@ def main():
 
 if __name__=='__main__':
     sys.exit(main())
+

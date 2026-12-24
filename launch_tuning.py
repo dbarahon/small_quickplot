@@ -1,6 +1,8 @@
 """Submit annual/seasonal verification for one completed tuning experiment."""
 import argparse
 import datetime as dt
+import fcntl
+import getpass
 import json
 import os
 import re
@@ -71,6 +73,78 @@ def resolve_dates(source, collection, begdate, enddate):
     return begin, end
 
 
+
+TERMINAL_STATES = {'COMPLETED','FAILED','CANCELLED','TIMEOUT','NODE_FAIL','OUT_OF_MEMORY',
+                   'PREEMPTED','BOOT_FAIL','DEADLINE','REVOKED','SPECIAL_EXIT'}
+
+
+def refresh_preflight(output, source, collection, begin, end):
+    """Require matching model configuration and terminal old verification jobs."""
+    if not (output/'AGCM.rc').is_file() or not (source/'AGCM.rc').is_file():
+        raise ValueError('Refresh requires archived and source AGCM.rc')
+    if (output/'AGCM.rc').read_bytes()!=(source/'AGCM.rc').read_bytes():
+        raise ValueError('Source AGCM.rc differs from archived experiment')
+    for name in ('CAP.rc','HISTORY.rc'):
+        if (output/name).is_file() and (output/name).read_bytes()!=(source/name).read_bytes():
+            raise ValueError(f'Source {name} differs from archived experiment')
+    if not (output/'logs').is_dir() or not (output/'plots').is_dir():
+        raise ValueError('Refresh requires an existing tuning result layout')
+    ledger = output/'logs'/'job_ids.tsv'
+    if not ledger.is_file():
+        raise ValueError('Prior verification job ledger missing; inspect Slurm before refreshing')
+    lines = ledger.read_text().splitlines()
+    ids = []
+    for line in lines[1:]:
+        season, sep, jid = line.partition('\t')
+        jid = jid.split(';',1)[0]
+        if not sep or season not in SEASONS or not jid.isdigit():
+            raise ValueError('Malformed prior verification job ledger')
+        ids.append(jid)
+    if not ids or len(ids)!=len(set(ids)):
+        raise ValueError('Cannot establish prior verification jobs')
+    active = subprocess.run(['squeue','--noheader','--user',getpass.getuser(),'--format=%i'],
+                            check=True,capture_output=True,text=True).stdout.split()
+    if set(ids)&set(active):
+        raise ValueError('Prior verification jobs are still active')
+    states = subprocess.run(['sacct','-X','-n','-P','-j',','.join(ids),'--format=JobIDRaw,State'],
+                            check=True,capture_output=True,text=True).stdout
+    terminal = {}
+    for line in states.splitlines():
+        parts = line.split('|')
+        if len(parts)>=2 and parts[0] in ids and parts[1].strip():
+            terminal[parts[0]] = parts[1].split()[0].rstrip('+')
+    if set(terminal)!=set(ids) or any(v not in TERMINAL_STATES for v in terminal.values()):
+        raise ValueError('Prior job termination not confirmed by Slurm accounting')
+    plans = list(output.glob('plan_*.json'))
+    if not plans:
+        raise ValueError('Prior verification plan missing; inspect existing results')
+    for plan in plans:
+        opts = json.loads(plan.read_text())['options']
+        if (Path(opts['source']).resolve()!=source or opts['collections']!=[collection]
+                or opts['begdate']!=begin or opts['enddate']!=end):
+            raise ValueError(f'Refresh source, collection or dates differ from {plan.name}')
+
+
+def prepare_refresh(output, collection, seasons):
+    """Archive lightweight metadata once; replace only matching verification products."""
+    files = [output/'logs'/'job_ids.tsv',output/'observations.json',output/'score.json']
+    for season in seasons:
+        files.extend([output/f'plan_{season}.json',output/f'summary_{season}.json'])
+    archive = {str(p.relative_to(output)):p.read_text() for p in files if p.is_file()}
+    archive_path = output/'logs'/'previous_verification.json'
+    temp = archive_path.with_suffix('.tmp')
+    temp.write_text(json.dumps(archive,indent=2))
+    os.replace(temp,archive_path)
+    for season in seasons:
+        (output/f'plan_{season}.json').unlink(missing_ok=True)
+        (output/f'summary_{season}.json').unlink(missing_ok=True)
+        for plot in (output/'plots').glob(f'{collection}_*_{season}.png'):
+            plot.unlink()
+    (output/'logs'/'job_ids.tsv').unlink()
+    (output/'score.json').unlink(missing_ok=True)
+    # The archived AGCM/CAP/HISTORY snapshots remain immutable.
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     # Retain the original positional interface for existing callers.
@@ -78,6 +152,7 @@ def main(argv=None):
     for key in SETTINGS:
         parser.add_argument('--'+key, help=f'Override SETTINGS[{key!r}]')
     parser.add_argument('--dry-run', action='store_true')
+    parser.add_argument('--refresh', action='store_true', help='Reverify an existing experiment in place after validating previous jobs')
     parsed = parser.parse_args(argv)
     settings = SETTINGS.copy()
     if parsed.legacy:
@@ -100,8 +175,10 @@ def main(argv=None):
         parser.error('Missing experiment HISTORY.rc')
     if source == output or source in output.parents:
         parser.error('Output must be outside the resettable slot')
-    if output.exists():
-        parser.error('Output already exists; use a new experiment ID')
+    if output.exists() and not parsed.refresh:
+        parser.error('Output already exists; use a new experiment ID or --refresh')
+    if parsed.refresh and not output.is_dir():
+        parser.error('--refresh requires an existing tuning results directory')
     try:
         args.begdate, args.enddate = resolve_dates(
             source, args.collection, args.begdate, args.enddate)
@@ -152,18 +229,41 @@ def main(argv=None):
         commands[season] = cmd
     print(f'{source.name}: {args.collection}, {begin}-{end}, '
           f'{(args.enddate.year-args.begdate.year)*12 + args.enddate.month-args.begdate.month+1} months')
+    if parsed.refresh:
+        try:
+            refresh_preflight(output,source,args.collection,begin,end)
+        except (ValueError,OSError,subprocess.CalledProcessError) as exc:
+            parser.error(str(exc))
     if args.dry_run:
         for season, cmd in commands.items():
             print(season, shlex.join(cmd))
         return 0
 
-    output.mkdir(parents=True, exist_ok=False)
-    (output/'plots').mkdir()
-    (output/'logs').mkdir()
-    shutil.copy2(args.observations, output/'observations.json')
-    for name in ('HISTORY.rc', 'AGCM.rc', 'CAP.rc'):
-        if (source/name).is_file():
-            shutil.copy2(source/name, output/name)
+    if not parsed.refresh:
+        output.mkdir(parents=True, exist_ok=False)
+        (output/'plots').mkdir()
+        (output/'logs').mkdir()
+    with (output/'logs'/'submission.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            parser.error('Another verification submission is in progress')
+        if parsed.refresh:
+            try:
+                refresh_preflight(output,source,args.collection,begin,end)
+                prepare_refresh(output,args.collection,commands)
+            except (ValueError,OSError,subprocess.CalledProcessError) as exc:
+                parser.error(str(exc))
+        if args.observations.resolve()!=(output/'observations.json').resolve():
+            shutil.copy2(args.observations, output/'observations.json')
+        if not parsed.refresh:
+            for name in ('HISTORY.rc', 'AGCM.rc', 'CAP.rc'):
+                if (source/name).is_file():
+                    shutil.copy2(source/name, output/name)
+        return submit_commands(commands,output,root)
+
+
+def submit_commands(commands,output,root):
     with (output/'logs'/'job_ids.tsv').open('x') as ledger:
         ledger.write('season\tjob_id\n')
         ledger.flush()
@@ -188,3 +288,4 @@ def main(argv=None):
 
 if __name__ == '__main__':
     raise SystemExit(main())
+

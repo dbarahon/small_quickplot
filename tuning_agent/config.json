@@ -12,7 +12,7 @@
   ],
   "baseline_source": "v1112rc1_c90_tun1",
   "reference_template": "results/EXP001/AGCM.rc",
-  "baseline_results": "results/EXP001_reverified",
+  "baseline_results": "results/EXP001",
   "results_dir": "results",
   "state_dir": "tuning_state",
   "reset_script": "v1112rc1_c90_tun1/reset_script",
@@ -21,8 +21,6 @@
   "geosutil": "/gpfsm/dnb34/dbarahon/models/v1112rc1/src/Shared/@GMAO_Shared/@GEOS_Util",
   "verification_root": "/discover/nobackup/projects/gmao/share/gmao_ops/verification",
   "collection": "geosgcm_surf",
-  "begdate": "200906",
-  "enddate": "201005",
   "levels": "850",
   "max_batches": 3,
   "poll_seconds": 120,
@@ -51,3 +49,4 @@
     }}
   }
 }
+

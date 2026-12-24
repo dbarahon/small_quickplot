@@ -81,6 +81,43 @@ class LauncherTests(unittest.TestCase):
         self.assertTrue((output/'logs'/'job_ids.tsv').is_file())
         self.assertFalse((output/'ANN').exists())
 
+    def test_refresh_preserves_experiment_and_replaces_verification(self):
+        output=self.root/'results'
+        (output/'plots').mkdir(parents=True)
+        (output/'logs').mkdir()
+        (self.exp/'AGCM.rc').write_text('CLDMICR_OPTION: MGB2_2M\n')
+        (output/'AGCM.rc').write_text((self.exp/'AGCM.rc').read_text())
+        (output/'HISTORY.rc').touch()
+        (output/'observations.json').write_text(self.obs.read_text())
+        old_plot=output/'plots'/'geosgcm_surf_precip_map_vs_GPCP_ANN.png'
+        old_plot.touch()
+        (output/'plan_ANN.json').write_text(json.dumps({'options':{'source':str(self.exp),'collections':['geosgcm_surf'],'begdate':'200906','enddate':'201005'}}))
+        (output/'summary_ANN.json').write_text('{}')
+        (output/'logs'/'job_ids.tsv').write_text('season\tjob_id\nANN\t123\n')
+        def run(cmd,**kwargs):
+            from subprocess import CompletedProcess
+            return CompletedProcess(cmd,0,{'squeue':'','sacct':'123|COMPLETED\n','sbatch':'456\n'}[cmd[0]],'')
+        with patch.dict(launcher.SETTINGS,self.settings), patch.dict(os.environ,{'GEOSUTIL':str(self.root)}), patch('launch_tuning.subprocess.run',side_effect=run):
+            self.assertEqual(launcher.main(['--refresh']),0)
+        self.assertFalse(old_plot.exists())
+        self.assertFalse((output/'summary_ANN.json').exists())
+        self.assertTrue((output/'logs'/'previous_verification.json').is_file())
+        self.assertIn('456',(output/'logs'/'job_ids.tsv').read_text())
+        self.assertEqual((output/'AGCM.rc').read_text(),(self.exp/'AGCM.rc').read_text())
+
+    def test_refresh_refuses_active_prior_job(self):
+        output=self.root/'results'
+        (output/'plots').mkdir(parents=True)
+        (output/'logs').mkdir()
+        (self.exp/'AGCM.rc').touch()
+        (output/'AGCM.rc').touch()
+        (output/'logs'/'job_ids.tsv').write_text('season\tjob_id\nANN\t123\n')
+        with patch('launch_tuning.subprocess.run') as run:
+            run.return_value.stdout='123\n'
+            with self.assertRaisesRegex(ValueError,'still active'):
+                launcher.refresh_preflight(output,self.exp,'geosgcm_surf','200906','201005')
+        self.assertIn('123',(output/'logs'/'job_ids.tsv').read_text())
+
     def test_legacy(self):
         out = self.dry_run([str(self.exp), '200906', '200908', str(self.root/'results'), str(self.obs)])
         self.assertIn('200906-200908, 3 months', out)
@@ -88,4 +125,5 @@ class LauncherTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
 
