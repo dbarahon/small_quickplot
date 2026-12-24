@@ -1,4 +1,5 @@
 {
+  "scripts_dir": null,
   "project_root": "/gpfsm/dnb34/dbarahon/DEV/tuning/GEOS_tuning",
   "geos_source": "/gpfsm/dnb34/dbarahon/models/v1112rc1/src/Components/@GEOSgcm_GridComp/GEOSagcm_GridComp/GEOSphysics_GridComp/GEOSmoist_GridComp",
   "source_access": "read_only",
@@ -49,4 +50,5 @@
     }}
   }
 }
+
 

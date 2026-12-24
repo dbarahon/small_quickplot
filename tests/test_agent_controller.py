@@ -139,6 +139,49 @@ class AgentTests(unittest.TestCase):
         cmd.assert_not_called()
         self.assertEqual(snapshot,self.ctl.state_path.read_bytes())
 
+    def test_runtime_copy_mismatch(self):
+        cfg=dict(self.cfg,scripts_dir=str(self.root/'other-copy'))
+        with self.assertRaisesRegex(ValueError,'configured script copy'):
+            c.Controller(cfg)
+
+    def test_crash_records_missing_months_and_accounting(self):
+        dest=self.slot/self.cfg['collection']
+        dest.mkdir()
+        (dest/'slot.geosgcm_surf.monthly.200906.nc4').write_bytes(b'data')
+        (dest/'slot.geosgcm_surf.monthly.200907.nc4').touch()
+        entry=self.state['experiments'][self.eid]
+        entry.update(phase='running',job_ids=['123'],idle_since=time.time()-2000)
+        self.ctl.save(self.state)
+        with patch.object(c,'queue',return_value=[]), patch.object(c,'job_states',return_value={'123':('FAILED','1:0')}):
+            self.ctl.advance(True)
+        e=self.ctl.state()['experiments'][self.eid]
+        self.assertEqual(e['phase'],'blocked')
+        self.assertEqual(e['progress']['available_months'],['200906'])
+        self.assertIn('200907',e['progress']['missing_months'])
+        self.assertEqual(e['accounting']['123'],['FAILED','1:0'])
+        with patch.object(c,'queue',return_value=[]):
+            self.ctl.report(publish=True)
+        report=self.ctl.results/'dashboard'
+        self.assertIn('200907',(report/'index.html').read_text())
+        self.assertIn('FAILED',(report/'progress.json').read_text())
+        self.assertFalse((report/'scores.png').exists())
+
+    def test_score_dashboard(self):
+        from reporting import write_dashboard
+        from importlib.util import find_spec
+        if find_spec('matplotlib') is None:
+            self.skipTest('matplotlib unavailable')
+        base={'score':1.,'groups':{'toa':1.},'improvement_pct':0.}
+        other={'score':.8,'groups':{'toa':.8},'improvement_pct':20.}
+        report=self.root/'dashboard'
+        write_dashboard({'updated':'now','months':['200906'],'groups':['toa'],
+                         'batches':1,'max_batches':3,'experiments':[
+            {'experiment':'EXP001','slot':'base','phase':'complete','score_data':base},
+            {'experiment':'EXP002','slot':'slot','phase':'complete','score_data':other}]},report)
+        self.assertTrue((report/'scores.png').is_file())
+        self.assertIn('Best: EXP002',(report/'index.html').read_text())
+        self.assertEqual(set(p.name for p in report.iterdir()),{'index.html','scores.png','progress.json'})
+
     def test_other_slot_path_rejected(self):
         (self.slot/'gcm_run.j').write_text('cd ../v1112rc1_c90_t2\n')
         with self.assertRaisesRegex(ValueError,'another slot'):

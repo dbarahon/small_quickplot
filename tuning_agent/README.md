@@ -4,6 +4,14 @@ The controller submits, monitors, verifies and scores a batch of five existing, 
 
 ## Setup
 
+Keep a clean Git checkout for development and use a separate complete copy of small_quickplot for tuning. In the runtime config.json, set scripts_dir to the absolute path of that copy (the directory containing launch_tuning.py and tuning_agent), or leave it null to use the directory containing the running controller. Start OpenCode inside the copy's tuning_agent directory. The controller refuses to run from a different copy when scripts_dir is set. No Git operations are needed in the runtime copy.
+
+An external config can also be kept outside either repository. Pass it before the action, for example:
+
+```csh
+python /path/to/runtime/small_quickplot/tuning_agent/controller.py --config /path/to/config.json preflight
+```
+
 From small_quickplot/tuning_agent, with the approved Python environment and Slurm commands available:
 
 ```csh
@@ -34,11 +42,18 @@ python controller.py submit batch.json
 python controller.py submit batch.json --execute
 python controller.py watch --execute
 python controller.py rank
+python controller.py report
 ```
 
 The first submit is a dry run. The watch command sleeps between polls; it may be interrupted and restarted without submitting running jobs a second time. Alternatively use advance --execute periodically. On a scheduler submission crash or incomplete/failed job, the controller records or retains an uncertain/blocked state and stops automatic reuse of the slot; reconcile with the scheduler before retrying. Never manually edit the campaign ledger to assume completion.
 
 Runtime state lives in GEOS_tuning/tuning_state (outside the five reusable slots); persistent experiment IDs start after existing EXP numbers. Proposals, run config snapshots and Slurm IDs are recorded before or immediately after submission. Configurations, seasonal plots, summary metrics and score.json live in results/EXPxxx. Models and verification are never started by merely opening OpenCode or running preflight/status.
+
+## Progress and failure reporting
+
+Status prints the experiment, slot, phase, available/expected monthly file count, tracked job IDs, score and failure reason. Missing or duplicate reference months, unsuccessful terminal Slurm accounting, absent final restart, incomplete verification or invalid scores block the experiment. Missing months are listed explicitly; other experiments may finish, but a blocked trial is never scored or automatically reset, and a new batch requires manual review. A nonempty file is only a preliminary archive check: corrupt fields or missing coverage must fail verification.
+
+Report generates results/dashboard/index.html, progress.json and scores.png (once scores exist). The same files are replaced after each executed submission/advance/watch poll, using no additional per-poll files. The plot shows score history and group loss differences from EXP001; negative group differences are improvements. The dashboard is static, with a two-minute browser refresh. Copy these files to a private FTP directory, or to a locally mounted web directory if one exists. A plain FTP server transfers files but does not necessarily serve a web page; download and open index.html locally if there is no HTTP access. The controller does not send FTP credentials or upload anything. Republish the files as needed; the remote copy cannot update itself.
 
 ## Score
 

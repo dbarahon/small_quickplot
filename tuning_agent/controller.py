@@ -19,6 +19,7 @@ from contextlib import contextmanager
 
 from score import evaluate
 from write_agcm import write_agcm
+from reporting import write_dashboard
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
@@ -119,6 +120,9 @@ def restart_stamp(path):
 class Controller:
     def __init__(self, config):
         self.config = config
+        self.scripts = Path(config.get('scripts_dir') or REPO).expanduser().resolve()
+        if self.scripts != REPO:
+            raise ValueError(f'Use controller from configured script copy: {self.scripts/"tuning_agent/controller.py"}')
         self.root = Path(config['project_root']).resolve()
         self.slots = [self.root/name for name in config['slots']]
         if len(self.slots)!=5 or len(set(self.slots))!=5 or any(p.parent!=self.root or p.resolve()!=p for p in self.slots):
@@ -131,7 +135,7 @@ class Controller:
         self.template = self.project_path(config['reference_template'])
         self.reset_script = self.project_path(config['reset_script'])
         self.restart_dir = Path(config['restart_dir']).resolve()
-        self.obs = (REPO/config['observations']).resolve()
+        self.obs = (self.scripts/config['observations']).resolve()
         self.registry = read_json(HERE/'tuning_parameters.json')
         inventory = monthly_inventory(self.baseline_source, config['collection'])
         self.months = sorted(inventory)
@@ -186,7 +190,7 @@ class Controller:
             raise ValueError(f'{slot.name}: CAP.rc END_DATE must be {self.final_date}')
 
     def preflight(self):
-        for path in (self.template,self.reset_script,self.obs):
+        for path in (self.template,self.reset_script,self.obs,self.scripts/'launch_tuning.py'):
             if not path.is_file():
                 raise ValueError('Required file missing: '+str(path))
         for path in (self.root,self.restart_dir,Path(self.config['geos_source']),
@@ -216,12 +220,16 @@ class Controller:
         if any(len(inv[month])!=1 for month in self.months):
             return False, 'duplicate monthly output'
         path = slot/'cap_restart'
-        if not path.is_file() or restart_stamp(path)!=self.final_date:
+        try:
+            final = restart_stamp(path)
+        except (ValueError,OSError) as exc:
+            return False, f'Cannot read final cap_restart: {exc}'
+        if final!=self.final_date:
             return False, 'final cap_restart date not reached'
         return True,f'all {len(self.months)} reference months and final cap_restart present'
 
     def verify_command(self,source,output,refresh=False):
-        cmd = [sys.executable,str(REPO/'launch_tuning.py'),'--experiment',str(source),
+        cmd = [sys.executable,str(self.scripts/'launch_tuning.py'),'--experiment',str(source),
                 '--collection',self.config['collection'],'--begdate',self.months[0],
                 '--enddate',self.months[-1],'--output',str(output),'--observations',str(self.obs),
                 '--levels',self.config['levels']]
@@ -262,7 +270,7 @@ class Controller:
             print(shlex.join(cmd)+' --dry-run')
             return
         # Refresh must pass the launcher's prior-job and snapshot checks.
-        print(command(cmd,cwd=REPO,env=self.env),end='')
+        print(command(cmd,cwd=self.scripts,env=self.env),end='')
 
     def verifier_status(self,output,jobs):
         ledger = output/'logs'/'job_ids.tsv'
@@ -286,8 +294,9 @@ class Controller:
             if any(v[0] in {'PENDING','RUNNING','COMPLETING','CONFIGURING','REQUEUED','SUSPENDED'} for v in states.values()):
                 return 'verifying','verification jobs not terminal'
             return 'blocked','verification job failed: '+str(states)
-        if not all((output/f'summary_{s}.json').is_file() for s in SEASONS):
-            return 'blocked','missing seasonal summary'
+        missing = sorted(s for s in SEASONS if not (output/f'summary_{s}.json').is_file())
+        if missing:
+            return 'blocked','missing seasonal summaries: '+','.join(missing)
         return 'complete','all five verification jobs completed'
 
     def submit(self,batch_file,execute):
@@ -422,6 +431,14 @@ class Controller:
             self.save(state)
             print(f'{eid}: blocked: {exc}',flush=True)
 
+    def monthly_progress(self,slot):
+        inv = monthly_inventory(slot,self.config['collection'])
+        return {
+            'available_months':[m for m in self.months if m in inv],
+            'missing_months':[m for m in self.months if m not in inv],
+            'duplicate_months':[m for m in self.months if len(inv.get(m,[]))>1],
+        }
+
     def advance(self,execute):
         state = self.state()
         jobs = queue()
@@ -432,6 +449,11 @@ class Controller:
             slot = self.root/entry['slot']
             output = self.results/eid
             if phase=='running':
+                progress = self.monthly_progress(slot)
+                if execute and entry.get('progress')!=progress:
+                    entry['progress']=progress
+                    self.save(state)
+                count = len(progress['available_months'])
                 active = slot_jobs(slot,jobs)
                 tracked_active = {j['id'] for j in jobs} & set(entry['job_ids'])
                 if active or tracked_active:
@@ -439,7 +461,7 @@ class Controller:
                         entry['job_ids']=sorted(set(entry['job_ids'])|{j['id'] for j in active})
                         entry['idle_since']=None
                         self.save(state)
-                    print(f'{eid}: GEOS active')
+                    print(f'{eid}: GEOS active ({count}/{len(self.months)} archived months)')
                     continue
                 now = time.time()
                 if entry['idle_since'] is None:
@@ -459,11 +481,14 @@ class Controller:
                 if any(v[0] in {'PENDING','RUNNING','COMPLETING','CONFIGURING','REQUEUED','SUSPENDED'} for v in states.values()):
                     print(f'{eid}: waiting for terminal Slurm accounting')
                     continue
+                if execute:
+                    entry['accounting']=states
+                    self.save(state)
                 if not done or any(v!=('COMPLETED','0:0') for v in states.values()):
                     if execute:
                         entry.update(phase='blocked',reason=reason+'; accounting '+str(states))
                         self.save(state)
-                    print(f'{eid}: blocked: {reason}, {states}')
+                    print(f'{eid}: blocked: {reason}, {states}; missing months: '+(','.join(progress['missing_months']) or 'none'))
                     continue
                 if not execute:
                     print(f'{eid}: ready for verification (dry run)')
@@ -484,7 +509,7 @@ class Controller:
                         raise RuntimeError('Observation configuration changed since baseline')
                     if digest(slot/'AGCM.rc')!=digest(self.state_dir/eid/'AGCM.rc'):
                         raise RuntimeError('Slot configuration changed during run')
-                    print(command(self.verify_command(slot,output),cwd=REPO,env=self.env),end='')
+                    print(command(self.verify_command(slot,output),cwd=self.scripts,env=self.env),end='')
                     entry['phase']='verifying'
                 except Exception as exc:
                     entry.update(phase='blocked',reason=str(exc))
@@ -522,13 +547,58 @@ class Controller:
                 print(f'{eid}: {phase}: uncertain or unstarted operation; manual reconciliation required')
         return state
 
-    def report(self):
-        state=self.state()
-        baseline_status, reason = self.verifier_status(self.baseline,queue()) if self.baseline.exists() else ('pending','not submitted')
-        print(f'Baseline: {baseline_status}: {reason}')
-        for eid,e in state['experiments'].items():
-            print(f'{eid} {e["slot"]} {e["phase"]} {e.get("score",e.get("reason",""))}')
-        return state
+    def progress_snapshot(self):
+        state = self.state()
+        jobs = queue()
+        status, reason = self.verifier_status(self.baseline,jobs) if self.baseline.exists() else ('pending','not submitted')
+        rows = [dict(experiment='EXP001',slot=self.baseline_source.name,phase=status,
+                     reason=reason,progress=self.monthly_progress(self.baseline_source),job_ids=[])]
+        if status=='complete':
+            try:
+                rows[0]['score_data']=evaluate(self.config,self.baseline,self.baseline)
+            except (ValueError,OSError,KeyError) as exc:
+                rows[0].update(phase='blocked',reason=str(exc))
+        for eid,e in sorted(state['experiments'].items()):
+            row = dict(e,experiment=eid)
+            if e['phase']=='running':
+                row['progress']=self.monthly_progress(self.root/e['slot'])
+                row['active_jobs']=[j for j in slot_jobs(self.root/e['slot'],jobs)]
+            elif e['phase']=='complete':
+                try:
+                    row['score_data']=read_json(self.results/eid/'score.json')
+                except (ValueError,OSError) as exc:
+                    row['reason']='Score unavailable: '+str(exc)
+            rows.append(row)
+        return dict(updated=dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'),
+                    months=self.months,groups=list(self.config['groups']),
+                    batches=len(state['batches']),max_batches=self.config['max_batches'],experiments=rows)
+
+    def report(self,publish=False):
+        snapshot = self.progress_snapshot()
+        for row in snapshot['experiments']:
+            progress = row.get('progress',{})
+            count = len(progress.get('available_months',[]))
+            score_data = row.get('score_data',{})
+            score = score_data.get('score')
+            improvement = score_data.get('improvement_pct')
+            detail = (f' score={score:.4f}' if score is not None else '')
+            if improvement is not None:
+                detail += f' improvement={improvement:+.1f}%'
+            print(f"{row['experiment']} {row['slot']} {row['phase']} {count}/{len(self.months)} months"
+                  + (' jobs='+','.join(row['job_ids']) if row.get('job_ids') else '')
+                  + detail + (' '+row['reason'] if row.get('reason') else ''))
+            if row['phase']=='blocked' and progress.get('missing_months'):
+                print('  Missing months: '+','.join(progress['missing_months']))
+        if publish:
+            write_dashboard(snapshot,self.results/'dashboard')
+            print(f'Dashboard: {self.results/"dashboard"/"index.html"}')
+        return snapshot
+
+    def publish_progress(self):
+        try:
+            self.report(publish=True)
+        except Exception as exc:
+            print(f'WARNING: Dashboard update failed: {exc}',file=sys.stderr)
 
     def rank(self):
         base = evaluate(self.config,self.baseline,self.baseline)
@@ -549,6 +619,7 @@ def main():
     sub=p.add_subparsers(dest='action',required=True)
     sub.add_parser('preflight')
     sub.add_parser('status')
+    sub.add_parser('report')
     sub.add_parser('rank')
     for action in ('baseline','submit','advance','watch'):
         q=sub.add_parser(action)
@@ -562,24 +633,34 @@ def main():
             ctl.preflight()
         elif a.action=='status':
             ctl.report()
+        elif a.action=='report':
+            with ctl.locked():
+                ctl.report(publish=True)
         elif a.action=='rank':
             with ctl.locked():
                 ctl.rank()
         elif a.action=='baseline':
             with ctl.locked():
                 ctl.baseline_submit(a.execute)
+                if a.execute:
+                    ctl.publish_progress()
         elif a.action=='submit':
             with ctl.locked():
                 ctl.submit(a.batch,a.execute)
+                if a.execute:
+                    ctl.publish_progress()
         elif a.action=='advance':
             with ctl.locked():
                 ctl.advance(a.execute)
+                if a.execute:
+                    ctl.publish_progress()
         elif a.action=='watch':
             if not a.execute:
                 p.error('watch needs --execute; use advance for dry run')
             while True:
                 with ctl.locked():
                     state=ctl.advance(True)
+                    ctl.publish_progress()
                 if all(e['phase'] in TERMINAL or e['phase'] not in {'planned','running','verifying'} for e in state['experiments'].values()):
                     break
                 time.sleep(ctl.config['poll_seconds'])
