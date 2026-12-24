@@ -25,6 +25,8 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 SEASONS = {'ANN', 'DJF', 'MAM', 'JJA', 'SON'}
 TERMINAL = {'complete', 'blocked'}
+MODEL_PHASES = {'running', 'postprocessing', 'waiting_for_output', 'waiting_for_resubmission'}
+ACTIVE_STATES = {'PENDING','RUNNING','COMPLETING','CONFIGURING','REQUEUED','REQUEUE_FED','REQUEUE_HOLD','RESIZING','SUSPENDED','SIGNALING','STAGE_OUT'}
 
 
 def read_json(path):
@@ -64,19 +66,52 @@ def job_id(text):
 
 
 def queue():
-    rows = command(['squeue','--noheader','--user',getpass.getuser(),'--format=%i|%T|%Z'])
+    rows = command(['squeue','--noheader','--user',getpass.getuser(),'--format=%i|%T|%Z|%j'])
     jobs = []
     for line in rows.splitlines():
-        parts = line.split('|',2)
-        if len(parts) != 3 or not parts[0] or not parts[2].startswith('/'):
+        parts = line.split('|',3)
+        if len(parts) != 4 or not parts[0] or not parts[2].startswith('/'):
             raise RuntimeError('Cannot establish Slurm work directory: ' + line)
-        jobs.append(dict(id=parts[0],state=parts[1],cwd=parts[2]))
+        jobs.append(dict(id=parts[0],state=parts[1],cwd=parts[2],name=parts[3]))
     return jobs
+
+
+def slot_job_kind(slot, job):
+    name = job.get('name','')
+    if name == slot.name+'_RUN' or name.startswith(slot.name+'_RUN_'):
+        return 'integration'
+    if name.startswith(slot.name+'_POST_'):
+        return 'postprocessing'
+    return 'other'
 
 
 def slot_jobs(slot, jobs):
     slot = Path(slot).resolve()
-    return [j for j in jobs if Path(j['cwd']).resolve().is_relative_to(slot)]
+    return [j for j in jobs if slot_job_kind(slot,j)!='other'
+            or (j.get('cwd') and Path(j['cwd']).resolve().is_relative_to(slot))]
+
+
+def campaign_jobs(created):
+    # Recover short-lived child jobs missed by squeue, scoped to the batch.
+    start = dt.datetime.fromisoformat(created).astimezone(dt.timezone.utc).replace(tzinfo=None)
+    env = dict(os.environ,TZ='UTC',SLURM_TIME_FORMAT='standard')
+    output = command(['sacct','-X','-n','-P','--user',getpass.getuser(),
+                      '-S',start.strftime('%Y-%m-%dT%H:%M:%S'),
+                      '--format=JobIDRaw,JobName%256,WorkDir%1024,Submit,State,ExitCode'],env=env)
+    jobs = []
+    for line in output.splitlines():
+        parts = line.split('|')
+        if len(parts)<6 or not parts[0].isdigit():
+            continue
+        jid,name,cwd,submitted,state,exitcode = parts[:6]
+        try:
+            stamp = dt.datetime.fromisoformat(submitted)
+        except ValueError:
+            continue
+        if stamp < start.replace(microsecond=0):
+            continue
+        jobs.append(dict(id=jid,name=name,cwd=cwd,state=state.split()[0].rstrip('+'),exitcode=exitcode))
+    return jobs
 
 
 def job_states(ids):
@@ -180,12 +215,15 @@ class Controller:
                 raise ValueError(f'Missing {slot/name}')
             if name!='GEOSgcm.x' and (slot/name).is_symlink():
                 raise ValueError(f'Refusing linked slot configuration: {slot/name}')
-        # A clone must not submit another slot's run script.
-        script = '\n'.join(line for line in (slot/'gcm_run.j').read_text().splitlines()
-                           if not line.lstrip().startswith('#'))
-        for other in [*self.slots,self.baseline_source]:
-            if other!=slot and re.search(r'(?<![\w])'+re.escape(other.name)+r'(?![\w])',script):
-                raise ValueError(f'{slot.name}/gcm_run.j references another slot: {other.name}')
+        # Check both scripts, including Slurm job names and postprocessing source paths.
+        for path in (slot/'gcm_run.j',slot/'post'/'gcm_post.j'):
+            if not path.is_file():
+                raise ValueError(f'Missing {path}')
+            script = '\n'.join(line for line in path.read_text().splitlines()
+                               if not line.lstrip().startswith('#') or line.lstrip().startswith('#SBATCH'))
+            for other in [*self.slots,self.baseline_source]:
+                if other!=slot and re.search(r'(?<![\w])'+re.escape(other.name)+r'(?![a-zA-Z0-9])',script):
+                    raise ValueError(f'{path} references another slot: {other.name}')
         if cap_end_date(slot/'CAP.rc')!=self.final_date:
             raise ValueError(f'{slot.name}: CAP.rc END_DATE must be {self.final_date}')
 
@@ -442,53 +480,60 @@ class Controller:
     def advance(self,execute):
         state = self.state()
         jobs = queue()
+        histories = {}
         for eid,entry in state['experiments'].items():
             phase = entry['phase']
             if phase in TERMINAL:
                 continue
             slot = self.root/entry['slot']
             output = self.results/eid
-            if phase=='running':
+            if phase in MODEL_PHASES:
                 progress = self.monthly_progress(slot)
-                if execute and entry.get('progress')!=progress:
-                    entry['progress']=progress
+                batch = next(b for b in state['batches'] if eid in b['experiments'])
+                if batch['created'] not in histories:
+                    histories[batch['created']] = campaign_jobs(batch['created'])
+                history = slot_jobs(slot,histories[batch['created']])
+                active = slot_jobs(slot,jobs)
+                tracked = set(entry['job_ids'])
+                active_ids = {x['id'] for x in active} | ({x['id'] for x in jobs} & tracked)
+                ids = tracked | {x['id'] for x in history} | active_ids
+                states = job_states(ids)
+                done, reason = self.complete_model(slot)
+                try:
+                    final = restart_stamp(slot/'cap_restart') == self.final_date
+                except (ValueError,OSError):
+                    final = False
+                now = time.time()
+                old_idle = entry.get('idle_since')
+                idle = None if active_ids else (old_idle if old_idle is not None else now)
+                phase = 'running' if not final else 'postprocessing'
+                if not active_ids:
+                    phase = 'waiting_for_output' if final else 'waiting_for_resubmission'
+                if execute:
+                    entry.update(phase=phase,progress=progress,job_ids=sorted(ids),
+                                 idle_since=idle,accounting=states,reason=reason)
                     self.save(state)
                 count = len(progress['available_months'])
-                active = slot_jobs(slot,jobs)
-                tracked_active = {j['id'] for j in jobs} & set(entry['job_ids'])
-                if active or tracked_active:
+                if active_ids:
+                    print(f'{eid}: {phase} ({count}/{len(self.months)} archived months; {len(active_ids)} active jobs)')
+                    continue
+                if now-idle<self.config['idle_grace_seconds']:
+                    print(f'{eid}: {phase}; settling')
+                    continue
+                if set(states)!=ids or any(v[0] in ACTIVE_STATES for v in states.values()):
+                    print(f'{eid}: {phase}; waiting for Slurm accounting')
+                    continue
+                failed = {k:v for k,v in states.items() if v!=('COMPLETED','0:0')}
+                if failed or progress['duplicate_months']:
+                    reason = 'Slurm job failure: '+str(failed) if failed else 'duplicate monthly output'
                     if execute:
-                        entry['job_ids']=sorted(set(entry['job_ids'])|{j['id'] for j in active})
-                        entry['idle_since']=None
+                        entry.update(phase='blocked',reason=reason)
                         self.save(state)
-                    print(f'{eid}: GEOS active ({count}/{len(self.months)} archived months)')
+                    print(f'{eid}: blocked: {reason}')
                     continue
-                now = time.time()
-                if entry['idle_since'] is None:
-                    if execute:
-                        entry['idle_since']=now
-                        self.save(state)
-                    print(f'{eid}: waiting for archive/self-resubmit grace period')
-                    continue
-                if now-entry['idle_since']<self.config['idle_grace_seconds']:
-                    print(f'{eid}: settling')
-                    continue
-                done, reason = self.complete_model(slot)
-                states = job_states(entry['job_ids'])
-                if set(states)!=set(entry['job_ids']):
-                    print(f'{eid}: waiting for Slurm accounting')
-                    continue
-                if any(v[0] in {'PENDING','RUNNING','COMPLETING','CONFIGURING','REQUEUED','SUSPENDED'} for v in states.values()):
-                    print(f'{eid}: waiting for terminal Slurm accounting')
-                    continue
-                if execute:
-                    entry['accounting']=states
-                    self.save(state)
-                if not done or any(v!=('COMPLETED','0:0') for v in states.values()):
-                    if execute:
-                        entry.update(phase='blocked',reason=reason+'; accounting '+str(states))
-                        self.save(state)
-                    print(f'{eid}: blocked: {reason}, {states}; missing months: '+(','.join(progress['missing_months']) or 'none'))
+                if not done:
+                    # A queue gap or delayed archive is not evidence of failure.
+                    print(f'{eid}: {phase}; {reason} (all known jobs successful; review if stalled)')
                     continue
                 if not execute:
                     print(f'{eid}: ready for verification (dry run)')
@@ -502,7 +547,7 @@ class Controller:
                     entry.update(phase='blocked',reason='Unexpected result directory; not resubmitting')
                     self.save(state)
                     continue
-                entry['phase']='verification_submitting'
+                entry.update(phase='verification_submitting',reason='model and postprocessing complete')
                 self.save(state)
                 try:
                     if digest(self.baseline/'observations.json')!=digest(self.obs):
@@ -547,6 +592,32 @@ class Controller:
                 print(f'{eid}: {phase}: uncertain or unstarted operation; manual reconciliation required')
         return state
 
+    def recover(self,execute):
+        state = self.state()
+        for eid,entry in state['experiments'].items():
+            if entry['phase']!='blocked' or not entry.get('reason','').startswith(
+                    ('missing monthly output','final cap_restart date not reached','Cannot read final cap_restart')):
+                continue
+            slot = self.root/entry['slot']
+            evidence = self.state_dir/eid
+            if slot not in self.slots or not entry.get('job_ids') or (self.results/eid).exists():
+                print(f'{eid}: recovery refused: unexpected slot, jobs or result directory')
+                continue
+            if any(not (evidence/name).is_file() or digest(slot/name)!=digest(evidence/name)
+                   for name in ('AGCM.rc','CAP.rc','HISTORY.rc')):
+                print(f'{eid}: recovery refused: slot configuration differs from archived configuration')
+                continue
+            states = job_states(entry['job_ids'])
+            if set(states)!=set(entry['job_ids']) or any(
+                    v!=('COMPLETED','0:0') and v[0] not in ACTIVE_STATES for v in states.values()):
+                print(f'{eid}: recovery refused: unsuccessful or missing accounting')
+                continue
+            print(f'{eid}: recover monitoring only; {self.complete_model(slot)[1]}')
+            if execute:
+                entry.update(phase='running',idle_since=None,progress=self.monthly_progress(slot),
+                             recovery_reason=entry['reason'],reason='recovered for revalidation')
+                self.save(state)
+
     def progress_snapshot(self):
         state = self.state()
         jobs = queue()
@@ -560,7 +631,7 @@ class Controller:
                 rows[0].update(phase='blocked',reason=str(exc))
         for eid,e in sorted(state['experiments'].items()):
             row = dict(e,experiment=eid)
-            if e['phase']=='running':
+            if e['phase'] in MODEL_PHASES or (e['phase']=='blocked' and e.get('reason','').startswith(('missing monthly output','final cap_restart date not reached','Cannot read final cap_restart'))):
                 row['progress']=self.monthly_progress(self.root/e['slot'])
                 row['active_jobs']=[j for j in slot_jobs(self.root/e['slot'],jobs)]
             elif e['phase']=='complete':
@@ -621,7 +692,7 @@ def main():
     sub.add_parser('status')
     sub.add_parser('report')
     sub.add_parser('rank')
-    for action in ('baseline','submit','advance','watch'):
+    for action in ('baseline','submit','advance','watch','recover'):
         q=sub.add_parser(action)
         q.add_argument('--execute',action='store_true',help='Permit scheduler and filesystem side effects')
         if action=='submit':
@@ -649,6 +720,11 @@ def main():
                 ctl.submit(a.batch,a.execute)
                 if a.execute:
                     ctl.publish_progress()
+        elif a.action=='recover':
+            with ctl.locked():
+                ctl.recover(a.execute)
+                if a.execute:
+                    ctl.publish_progress()
         elif a.action=='advance':
             with ctl.locked():
                 ctl.advance(a.execute)
@@ -661,7 +737,7 @@ def main():
                 with ctl.locked():
                     state=ctl.advance(True)
                     ctl.publish_progress()
-                if all(e['phase'] in TERMINAL or e['phase'] not in {'planned','running','verifying'} for e in state['experiments'].values()):
+                if all(e['phase'] in TERMINAL or e['phase'] not in MODEL_PHASES | {'planned','verifying'} for e in state['experiments'].values()):
                     break
                 time.sleep(ctl.config['poll_seconds'])
     except (ValueError,RuntimeError,OSError,subprocess.CalledProcessError) as exc:
