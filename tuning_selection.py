@@ -12,6 +12,9 @@ DEFAULT_COMPARISONS = {
     'OSR:SOLAR': ['CERES_EBAF'],
     'olrcf': ['CERES_EBAF'],
     'osrcf': ['CERES_EBAF'],
+    'RSRS:SOLAR': ['SRB'],
+    'SLRSF:SOLAR': ['SRB'],
+    'SLRSFC:SOLAR': ['SRB'],
     'MDSCLDSZWTR:SATSIM': ['MODIS_REFF'],
     'MDSCLDSZICE:SATSIM': ['MODIS_REFF'],
 }
@@ -31,3 +34,4 @@ def comparison_selection(config):
 
 def task_label(key):
     return ':'.join(key) if isinstance(key, tuple) else key
+

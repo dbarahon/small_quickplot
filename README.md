@@ -80,7 +80,7 @@ The code reads GEOS HISTORY metadata and supports standard pressure-level fields
 
 ## Tuning experiments
 
-Run after the GEOS experiment and its monthly archive are complete. The tuning launcher runs a restricted model-versus-observation comparison set for one HISTORY collection (default `geosgcm_surf`). The default pairs are defined in `tuning_selection.py`: GPCP precipitation, ISCCP cloud fractions, IIR IWP, MAC-LWP, CERES OLR/OSR and LW/SW cloud forcing, and MODIS effective radii. It does not produce standalone model maps or duplicate reanalysis comparisons. It submits annual and seasonal jobs and archives configuration and Slurm IDs outside the reusable GEOS slot.
+Run after the GEOS experiment and its monthly archive are complete. The tuning launcher runs a restricted model-versus-observation comparison set for one HISTORY collection (default `geosgcm_surf`). The default pairs are defined in `tuning_selection.py`: GPCP precipitation, ISCCP cloud fractions, IIR IWP, MAC-LWP, CERES OLR/OSR and LW/SW cloud forcing, SRB surface radiation, and MODIS effective radii. It does not produce standalone model maps or duplicate reanalysis comparisons. It submits annual and seasonal jobs and archives configuration and Slurm IDs outside the reusable GEOS slot.
 
 Copy `tuning_observations.example.json` to `tuning_observations.json` and set the local MODIS effective-radius and IIR ice-water-path paths. Keep the local file untracked. The mappings assume MODIS radius in micrometers and IIR IWP in g m-2.
 
@@ -106,7 +106,7 @@ For total precipitation, include `'TPREC', 'MOIST',` in the selected HISTORY fie
 
 Remove `--dry-run` to submit; optionally set `control` or pass `--control /path/to/control`. The original `launch_jja.csh` also accepts these arguments (with no arguments it retains the standard workflow). The output directory must not already exist or be inside the slot. Verify all seasonal jobs and summaries before resetting the slot.
 
-All seasons share `EXP/plots/` (e.g. `geosgcm_surf_precip_map_vs_GPCP_JJA.png`) and `EXP/logs/` (Slurm output and `job_ids.tsv`). The root retains configuration snapshots and separate `plan_ANN.json`, `summary_ANN.json`, etc. The default set produces at most 14 plots per season (13 comparisons plus the GPCP zonal profile), or 70 for a full year. Explicit controls add comparisons.
+All seasons share `EXP/plots/` (e.g. `geosgcm_surf_precip_map_vs_GPCP_JJA.png`) and `EXP/logs/` (Slurm output and `job_ids.tsv`). The root retains configuration snapshots and separate `plan_ANN.json`, `summary_ANN.json`, etc. The default set produces at most 17 plots per season (16 comparisons plus the GPCP zonal profile), or 85 for a full year. Explicit controls add comparisons.
 
 To add or override individual variable/dataset pairs, use the optional top-level `tuning_comparisons` mapping in the local observation JSON. For example:
 
@@ -122,3 +122,6 @@ To add or override individual variable/dataset pairs, use the optional top-level
 
 An empty list disables the corresponding default pair. Other defaults remain active. Select the appropriate 3D collection and `--levels 850` (the tuning default) for humidity verification. The regular QuickPlot workflow remains unrestricted. Observation comparisons can fall back to calendar-month climatology, as documented in the summaries.
 
+
+
+For a five-slot adaptive tuning campaign, see [tuning_agent/README.md](tuning_agent/README.md).

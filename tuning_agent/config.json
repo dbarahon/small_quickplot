@@ -1,0 +1,53 @@
+{
+  "project_root": "/gpfsm/dnb34/dbarahon/DEV/tuning/GEOS_tuning",
+  "geos_source": "/gpfsm/dnb34/dbarahon/models/v1112rc1/src/Components/@GEOSgcm_GridComp/GEOSagcm_GridComp/GEOSphysics_GridComp/GEOSmoist_GridComp",
+  "source_access": "read_only",
+  "allow_source_modifications": false,
+  "slots": [
+    "v1112rc1_c90_t1",
+    "v1112rc1_c90_t2",
+    "v1112rc1_c90_t3",
+    "v1112rc1_c90_t4",
+    "v1112rc1_c90_t5"
+  ],
+  "baseline_source": "v1112rc1_c90_tun1",
+  "reference_template": "results/EXP001/AGCM.rc",
+  "baseline_results": "results/EXP001_reverified",
+  "results_dir": "results",
+  "state_dir": "tuning_state",
+  "reset_script": "v1112rc1_c90_tun1/reset_script",
+  "restart_dir": "/home/dbarahon/nobck/DEV/restarts/rst_c90L91",
+  "observations": "tuning_observations.json",
+  "geosutil": "/gpfsm/dnb34/dbarahon/models/v1112rc1/src/Shared/@GMAO_Shared/@GEOS_Util",
+  "verification_root": "/discover/nobackup/projects/gmao/share/gmao_ops/verification",
+  "collection": "geosgcm_surf",
+  "begdate": "200906",
+  "enddate": "201005",
+  "levels": "850",
+  "max_batches": 3,
+  "poll_seconds": 120,
+  "idle_grace_seconds": 180,
+  "season_weights": {"ANN": 0.5, "DJF": 0.125, "MAM": 0.125, "JJA": 0.125, "SON": 0.125},
+  "bias_weight": 0.4,
+  "spatial_weight": 0.6,
+  "minimum_coverage_ratio": 0.95,
+  "groups": {
+    "toa_radiation": {"weight": 30, "floor": 1.0, "pairs": {
+      "OLR_IRRAD": "CERES_EBAF", "OSR_SOLAR": "CERES_EBAF",
+      "olrcf": "CERES_EBAF", "osrcf": "CERES_EBAF"
+    }},
+    "surface_radiation": {"weight": 20, "floor": 1.0, "pairs": {
+      "RSRS_SOLAR": "SRB", "SLRSF_SOLAR": "SRB", "SLRSFC_SOLAR": "SRB"
+    }},
+    "cloud_fraction": {"weight": 17, "floor": 0.005, "pairs": {
+      "CLDTT_SOLAR": "ISCCP", "CLDLO_SOLAR": "ISCCP",
+      "CLDMD_SOLAR": "ISCCP", "CLDHI_SOLAR": "ISCCP"
+    }},
+    "precipitation": {"weight": 13, "floor": 0.05, "pairs": {"precip": "GPCP"}},
+    "iwp": {"weight": 8, "floor": 0.001, "pairs": {"IWP_MOIST": "IIR_IWP"}},
+    "lwp": {"weight": 7, "floor": 0.001, "pairs": {"LWP_MOIST": "MAC-LWP"}},
+    "effective_radius": {"weight": 5, "floor": 0.5, "pairs": {
+      "MDSCLDSZWTR_SATSIM": "MODIS_REFF", "MDSCLDSZICE_SATSIM": "MODIS_REFF"
+    }}
+  }
+}

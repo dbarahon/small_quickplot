@@ -1,0 +1,583 @@
+#!/usr/bin/env python3
+"""Persistent five-slot GEOS tuning driver; never edits model source."""
+import argparse
+import datetime as dt
+import fcntl
+import getpass
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import contextmanager
+
+from score import evaluate
+from write_agcm import write_agcm
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent
+SEASONS = {'ANN', 'DJF', 'MAM', 'JJA', 'SON'}
+TERMINAL = {'complete', 'blocked'}
+
+
+def read_json(path):
+    return json.loads(Path(path).read_text())
+
+
+def atomic_json(path, obj):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as f:
+        tmp = Path(f.name)
+        json.dump(obj, f, indent=2, allow_nan=False)
+        f.write('\n')
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def digest(path):
+    h = hashlib.sha256()
+    with Path(path).open('rb') as f:
+        for block in iter(lambda: f.read(1024*1024), b''):
+            h.update(block)
+    return h.hexdigest()
+
+
+def command(args, cwd=None, env=None):
+    return subprocess.run(args, cwd=cwd, env=env, check=True,
+                          text=True, capture_output=True).stdout
+
+
+def job_id(text):
+    value = text.strip().split(';',1)[0]
+    if not value.isdigit():
+        raise RuntimeError('Unrecognized sbatch response: ' + text)
+    return value
+
+
+def queue():
+    rows = command(['squeue','--noheader','--user',getpass.getuser(),'--format=%i|%T|%Z'])
+    jobs = []
+    for line in rows.splitlines():
+        parts = line.split('|',2)
+        if len(parts) != 3 or not parts[0] or not parts[2].startswith('/'):
+            raise RuntimeError('Cannot establish Slurm work directory: ' + line)
+        jobs.append(dict(id=parts[0],state=parts[1],cwd=parts[2]))
+    return jobs
+
+
+def slot_jobs(slot, jobs):
+    slot = Path(slot).resolve()
+    return [j for j in jobs if Path(j['cwd']).resolve().is_relative_to(slot)]
+
+
+def job_states(ids):
+    ids = set(map(str,ids))
+    if not ids:
+        return {}
+    output = command(['sacct','-X','-n','-P','-j',','.join(sorted(ids)),
+                      '--format=JobIDRaw,State,ExitCode'])
+    result = {}
+    for line in output.splitlines():
+        parts = line.split('|')
+        if len(parts) >= 3 and parts[0] in ids:
+            result[parts[0]] = (parts[1].split()[0].rstrip('+'),parts[2])
+    return result
+
+
+def months_between(begin, end):
+    month = dt.datetime.strptime(begin,'%Y%m')
+    last = dt.datetime.strptime(end,'%Y%m')
+    result = []
+    while month <= last:
+        result.append(month.strftime('%Y%m'))
+        month = dt.datetime(month.year+(month.month==12),month.month%12+1,1)
+    return result, month.strftime('%Y%m%d')
+
+
+def monthly_inventory(slot, collection):
+    pattern = re.compile(r'\.monthly\.(\d{6})\.nc4?$')
+    inventory = {}
+    for p in (Path(slot)/collection).rglob('*'):
+        m = pattern.search(p.name)
+        if m and p.is_file() and p.stat().st_size > 0:
+            inventory.setdefault(m[1], []).append(p)
+    return inventory
+
+
+def restart_stamp(path):
+    match = re.search(r'\b(\d{8})\b',Path(path).read_text())
+    if not match:
+        raise ValueError(f'Cannot read restart date: {path}')
+    return match.group(1)
+
+
+class Controller:
+    def __init__(self, config):
+        self.config = config
+        self.root = Path(config['project_root']).resolve()
+        self.slots = [self.root/name for name in config['slots']]
+        if len(self.slots)!=5 or len(set(self.slots))!=5 or any(p.parent!=self.root or p.resolve()!=p for p in self.slots):
+            raise ValueError('Exactly five distinct, real, direct child slots are required')
+        self.results = self.project_path(config['results_dir'])
+        self.state_dir = self.project_path(config['state_dir'])
+        self.state_path = self.state_dir/'campaign.json'
+        self.baseline = self.project_path(config['baseline_results'])
+        self.baseline_source = self.project_path(config['baseline_source'])
+        self.template = self.project_path(config['reference_template'])
+        self.reset_script = self.project_path(config['reset_script'])
+        self.restart_dir = Path(config['restart_dir']).resolve()
+        self.obs = (REPO/config['observations']).resolve()
+        self.registry = read_json(HERE/'tuning_parameters.json')
+        self.months, self.final_date = months_between(config['begdate'],config['enddate'])
+        if len(self.months)!=12:
+            raise ValueError('Tuning requires exactly twelve months')
+        if self.baseline_source in self.slots or any(p.is_relative_to(s) for p in (self.results,self.state_dir,self.baseline,self.template,self.reset_script) for s in self.slots):
+            raise ValueError('Baseline, reset script, state and reference template must be outside reusable slots')
+        if not self.baseline.is_relative_to(self.results):
+            raise ValueError('Baseline results must be under results_dir')
+        self.env = dict(os.environ,GEOSUTIL=config['geosutil'],GEOS_VERIFICATION_ROOT=config['verification_root'])
+
+    def project_path(self, name):
+        path = (self.root/name).resolve()
+        if not path.is_relative_to(self.root):
+            raise ValueError('Path outside project: '+str(path))
+        return path
+
+    @contextmanager
+    def locked(self):
+        self.state_dir.mkdir(parents=True,exist_ok=True)
+        with (self.state_dir/'controller.lock').open('a') as lock:
+            try:
+                fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise RuntimeError('Another controller operation is active') from exc
+            yield
+
+    def state(self):
+        if self.state_path.exists():
+            return read_json(self.state_path)
+        return {'batches':[],'experiments':{}}
+
+    def save(self,state):
+        atomic_json(self.state_path,state)
+
+    def check_slot(self,slot):
+        if slot not in self.slots or slot.resolve()!=slot or not slot.is_dir():
+            raise ValueError('Not an authorized slot: '+str(slot))
+        for name in ('AGCM.rc','CAP.rc','HISTORY.rc','GEOSgcm.x','gcm_run.j'):
+            if not (slot/name).is_file():
+                raise ValueError(f'Missing {slot/name}')
+            if name!='GEOSgcm.x' and (slot/name).is_symlink():
+                raise ValueError(f'Refusing linked slot configuration: {slot/name}')
+        # A clone must not submit another slot's run script.
+        script = '\n'.join(line for line in (slot/'gcm_run.j').read_text().splitlines()
+                           if not line.lstrip().startswith('#'))
+        for other in [*self.slots,self.baseline_source]:
+            if other!=slot and re.search(r'(?<![\w])'+re.escape(other.name)+r'(?![\w])',script):
+                raise ValueError(f'{slot.name}/gcm_run.j references another slot: {other.name}')
+        cap = (slot/'CAP.rc').read_text()
+        m = re.search(r'(?mi)^\s*END_DATE\s*:\s*(\d{8})',cap)
+        if not m or m[1]!=self.final_date:
+            raise ValueError(f'{slot.name}: CAP.rc END_DATE must be {self.final_date}')
+
+    def preflight(self):
+        for path in (self.template,self.reset_script,self.obs):
+            if not path.is_file():
+                raise ValueError('Required file missing: '+str(path))
+        for path in (self.root,self.restart_dir,Path(self.config['geos_source']),
+                     Path(self.config['geosutil']),Path(self.config['verification_root'])):
+            if not path.is_dir():
+                raise ValueError('Required directory missing: '+str(path))
+        for exe in ('tcsh','sbatch','squeue','sacct'):
+            if not shutil.which(exe):
+                raise ValueError('Required executable missing: '+exe)
+        reference_stamp = restart_stamp(self.restart_dir/'cap_restart')
+        if reference_stamp != self.months[0]+'01':
+            raise ValueError(f'Initial cap_restart is {reference_stamp}, expected {self.months[0]}01')
+        for slot in self.slots:
+            self.check_slot(slot)
+            for name in ('CAP.rc','HISTORY.rc'):
+                reference = self.template.parent/name
+                if reference.is_file() and digest(reference)!=digest(slot/name):
+                    print(f'NOTICE: {slot.name}/{name} differs from baseline snapshot; verify equivalent settings')
+        jobs = queue()
+        for slot in self.slots:
+            print(f'{slot.name}: {len(slot_jobs(slot,jobs))} active jobs')
+        print(f'Preflight OK: {len(self.slots)} slots, {self.months[0]}-{self.months[-1]}, source and template available')
+
+    def complete_model(self,slot):
+        inv = monthly_inventory(slot,self.config['collection'])
+        if set(inv)!=set(self.months):
+            return False, 'missing/extra monthly output: '+','.join(sorted(set(inv)^set(self.months)))
+        if any(len(v)!=1 for v in inv.values()):
+            return False, 'duplicate monthly output'
+        path = slot/'cap_restart'
+        if not path.is_file() or restart_stamp(path)!=self.final_date:
+            return False, 'final cap_restart date not reached'
+        return True,'all twelve months and final cap_restart present'
+
+    def verify_command(self,source,output):
+        return [sys.executable,str(REPO/'launch_tuning.py'),'--experiment',str(source),
+                '--collection',self.config['collection'],'--begdate',self.config['begdate'],
+                '--enddate',self.config['enddate'],'--output',str(output),'--observations',str(self.obs),
+                '--levels',self.config['levels']]
+
+    def baseline_submit(self,execute):
+        if self.baseline.exists():
+            status, reason = self.verifier_status(self.baseline,queue())
+            print(f'Baseline: {status}: {reason}')
+            if status=='complete':
+                evaluate(self.config,self.baseline,self.baseline)
+                print('Baseline score is available')
+            return
+        if not self.baseline_source.is_dir() or not self.template.is_file():
+            raise ValueError('Baseline source or archived template missing')
+        if digest(self.baseline_source/'AGCM.rc')!=digest(self.template):
+            raise ValueError('Baseline source AGCM.rc differs from EXP001 template')
+        if slot_jobs(self.baseline_source,queue()):
+            raise ValueError('Baseline source still has active jobs')
+        done, reason = self.complete_model(self.baseline_source)
+        if not done:
+            raise ValueError('Baseline not ready: '+reason)
+        cmd = self.verify_command(self.baseline_source,self.baseline)
+        if not execute:
+            print(shlex.join(cmd)+' --dry-run')
+            return
+        # Existing output or partial job ledger is never silently retried.
+        print(command(cmd,cwd=REPO,env=self.env),end='')
+
+    def verifier_status(self,output,jobs):
+        ledger = output/'logs'/'job_ids.tsv'
+        if not ledger.is_file():
+            return 'blocked','verification job ledger missing'
+        entries = {}
+        for line in ledger.read_text().splitlines()[1:]:
+            season, separator, jid = line.partition('\t')
+            if not separator or season in entries:
+                return 'blocked','malformed verification ledger'
+            entries[season] = job_id(jid)
+        if set(entries)!=SEASONS:
+            return 'blocked','not all five verification jobs were submitted'
+        ids = set(entries.values())
+        if ids & {j['id'] for j in jobs}:
+            return 'verifying','verification jobs active'
+        states = job_states(ids)
+        if set(states)!=ids:
+            return 'verifying','waiting for Slurm accounting'
+        if any(v!=('COMPLETED','0:0') for v in states.values()):
+            if any(v[0] in {'PENDING','RUNNING','COMPLETING','CONFIGURING','REQUEUED','SUSPENDED'} for v in states.values()):
+                return 'verifying','verification jobs not terminal'
+            return 'blocked','verification job failed: '+str(states)
+        if not all((output/f'summary_{s}.json').is_file() for s in SEASONS):
+            return 'blocked','missing seasonal summary'
+        return 'complete','all five verification jobs completed'
+
+    def submit(self,batch_file,execute):
+        self.preflight()
+        batch = read_json(batch_file)
+        proposals = batch.get('experiments',[])
+        if len(proposals)!=5 or {p.get('slot') for p in proposals}!={s.name for s in self.slots}:
+            raise ValueError('Batch must contain exactly one proposal for each configured slot')
+        state = self.state()
+        if state['batches']:
+            first = state['batches'][0]
+            if first['template_sha256']!=digest(self.template) or first['registry_sha256']!=digest(HERE/'tuning_parameters.json'):
+                raise ValueError('Template or registry changed since campaign start; stop for review')
+            if first.get('reset_sha256')!=digest(self.reset_script) or first.get('initial_cap_sha256')!=digest(self.restart_dir/'cap_restart'):
+                raise ValueError('Reset script or initial cap_restart changed; stop for review')
+            if first.get('config')!=self.config:
+                raise ValueError('Campaign config changed; stop for review')
+        if len(state['batches'])>=self.config['max_batches']:
+            raise ValueError('Campaign batch limit reached')
+        if any(e['phase']!='complete' for e in state['experiments'].values()):
+            raise ValueError('Previous experiments are not all verified and complete; inspect state')
+        jobs = queue()
+        if any(slot_jobs(s,jobs) for s in self.slots):
+            raise ValueError('A reusable slot still has active jobs')
+        status, reason = self.verifier_status(self.baseline,jobs)
+        if status!='complete':
+            raise ValueError('Baseline verification not complete: '+reason)
+        evaluate(self.config,self.baseline,self.baseline)
+        reference_obs = self.baseline/'observations.json'
+        if not reference_obs.is_file() or digest(reference_obs)!=digest(self.obs):
+            raise ValueError('Observation configuration differs from scoring baseline')
+        existing = [int(p.name[3:]) for p in self.results.glob('EXP*') if re.fullmatch(r'EXP\d+',p.name)]
+        existing.extend(int(x[3:]) for x in state['experiments'])
+        start = max([1,*existing])+1
+        prepared = []
+        with tempfile.TemporaryDirectory() as tmp:
+            for i, proposal in enumerate(proposals):
+                eid = f'EXP{start+i:03d}'
+                if not str(proposal.get('rationale','')).strip() or not str(proposal.get('physics_check','')).strip():
+                    raise ValueError('Each proposal requires rationale and physics_check')
+                values = proposal['parameters']
+                stage = Path(tmp)/eid
+                write_agcm(self.template,self.registry,values,stage)
+                prepared.append((eid,proposal,stage))
+                print(f'{eid} -> {proposal["slot"]}: {len(values)} parameters')
+            if not execute:
+                print('Dry run; no reset, submission or state change')
+                return
+            if not batch.get('approved_ranges_and_budget'):
+                raise ValueError('Initial range and compute budget approval must be recorded')
+            self.results.mkdir(parents=True,exist_ok=True)
+            manifest = {'experiments':[e for e,_,_ in prepared],
+                        'config':self.config,
+                        'approved_ranges_and_budget':True,
+                        'created':dt.datetime.now(dt.timezone.utc).isoformat(),
+                        'template_sha256':digest(self.template),
+                        'registry_sha256':digest(HERE/'tuning_parameters.json'),
+                        'observations_sha256':digest(self.obs),
+                        'reset_sha256':digest(self.reset_script),
+                        'initial_cap_sha256':digest(self.restart_dir/'cap_restart')}
+            state['batches'].append(manifest)
+            for eid,proposal,stage in prepared:
+                evidence = self.state_dir/eid
+                evidence.mkdir(parents=False,exist_ok=False)
+                shutil.copy2(stage,evidence/'AGCM.rc')
+                atomic_json(evidence/'proposal.json',proposal)
+                state['experiments'][eid] = {'phase':'planned','slot':proposal['slot'],
+                                             'idle_since':None,'job_ids':[]}
+            self.save(state)
+            for eid,_,_ in prepared:
+                self.start_model(state,eid)
+
+    def start_model(self,state,eid):
+        entry = state['experiments'][eid]
+        slot = self.root/entry['slot']
+        self.check_slot(slot)
+        batch = next(b for b in state['batches'] if eid in b['experiments'])
+        if any(batch.get(key)!=digest(path) for key,path in (
+                ('template_sha256',self.template),('registry_sha256',HERE/'tuning_parameters.json'),
+                ('observations_sha256',self.obs),('reset_sha256',self.reset_script),
+                ('initial_cap_sha256',self.restart_dir/'cap_restart'))):
+            raise RuntimeError('Campaign input changed before reset')
+        if batch.get('config')!=self.config:
+            raise RuntimeError('Campaign config changed before reset')
+        if slot_jobs(slot,queue()):
+            raise RuntimeError('Slot has active jobs: '+str(slot))
+        for src in self.restart_dir.iterdir():
+            if src.is_file() and (slot/src.name).is_symlink():
+                raise RuntimeError('Refusing linked restart destination: '+str(slot/src.name))
+        entry['phase']='preparing'
+        self.save(state)
+        try:
+            # Source the existing csh reset script after validating the exact slot.
+            reset = 'set nonomatch; source '+shlex.quote(str(self.reset_script))
+            reset_result = subprocess.run(['tcsh','-f','-c',reset],cwd=slot,text=True,capture_output=True)
+            (self.state_dir/eid/'reset.log').write_text(reset_result.stdout+reset_result.stderr)
+            if reset_result.returncode or re.search(r'(?m)^cp:',reset_result.stderr):
+                raise RuntimeError(f'Reset failed; see {self.state_dir/eid/"reset.log"}')
+            if monthly_inventory(slot,self.config['collection']):
+                raise RuntimeError('Reset left old monthly files')
+            for src in self.restart_dir.iterdir():
+                if src.is_file():
+                    dest = slot/src.name
+                    if not dest.is_file() or dest.stat().st_size!=src.stat().st_size:
+                        raise RuntimeError('Reset did not restore '+src.name)
+            if (slot/'cap_restart').read_bytes()!=(self.restart_dir/'cap_restart').read_bytes():
+                raise RuntimeError('Reset did not restore initial cap_restart')
+            staged = self.state_dir/eid/'AGCM.rc'
+            if (slot/'AGCM.rc').is_symlink():
+                raise RuntimeError('AGCM.rc became a symlink')
+            with tempfile.NamedTemporaryFile(dir=slot,delete=False) as handle:
+                tmp_agcm=Path(handle.name)
+            try:
+                shutil.copy2(staged,tmp_agcm)
+                os.replace(tmp_agcm,slot/'AGCM.rc')
+            finally:
+                tmp_agcm.unlink(missing_ok=True)
+            if digest(staged)!=digest(slot/'AGCM.rc'):
+                raise RuntimeError('AGCM.rc copy verification failed')
+            shutil.copy2(slot/'CAP.rc',self.state_dir/eid/'CAP.rc')
+            shutil.copy2(slot/'HISTORY.rc',self.state_dir/eid/'HISTORY.rc')
+            entry['phase']='submitting'
+            self.save(state)
+            jid = job_id(command(['sbatch','--parsable','--chdir='+str(slot),'gcm_run.j'],cwd=slot))
+            entry.update(phase='running',job_ids=[jid])
+            self.save(state)
+            print(f'{eid}: submitted GEOS {jid}',flush=True)
+        except Exception as exc:
+            entry.update(phase='blocked',reason=str(exc))
+            self.save(state)
+            print(f'{eid}: blocked: {exc}',flush=True)
+
+    def advance(self,execute):
+        state = self.state()
+        jobs = queue()
+        for eid,entry in state['experiments'].items():
+            phase = entry['phase']
+            if phase in TERMINAL:
+                continue
+            slot = self.root/entry['slot']
+            output = self.results/eid
+            if phase=='running':
+                active = slot_jobs(slot,jobs)
+                tracked_active = {j['id'] for j in jobs} & set(entry['job_ids'])
+                if active or tracked_active:
+                    if execute:
+                        entry['job_ids']=sorted(set(entry['job_ids'])|{j['id'] for j in active})
+                        entry['idle_since']=None
+                        self.save(state)
+                    print(f'{eid}: GEOS active')
+                    continue
+                now = time.time()
+                if entry['idle_since'] is None:
+                    if execute:
+                        entry['idle_since']=now
+                        self.save(state)
+                    print(f'{eid}: waiting for archive/self-resubmit grace period')
+                    continue
+                if now-entry['idle_since']<self.config['idle_grace_seconds']:
+                    print(f'{eid}: settling')
+                    continue
+                done, reason = self.complete_model(slot)
+                states = job_states(entry['job_ids'])
+                if set(states)!=set(entry['job_ids']):
+                    print(f'{eid}: waiting for Slurm accounting')
+                    continue
+                if any(v[0] in {'PENDING','RUNNING','COMPLETING','CONFIGURING','REQUEUED','SUSPENDED'} for v in states.values()):
+                    print(f'{eid}: waiting for terminal Slurm accounting')
+                    continue
+                if not done or any(v!=('COMPLETED','0:0') for v in states.values()):
+                    if execute:
+                        entry.update(phase='blocked',reason=reason+'; accounting '+str(states))
+                        self.save(state)
+                    print(f'{eid}: blocked: {reason}, {states}')
+                    continue
+                if not execute:
+                    print(f'{eid}: ready for verification (dry run)')
+                    continue
+                if slot_jobs(slot,queue()):
+                    print(f'{eid}: new slot job detected; wait')
+                    entry['idle_since']=None
+                    self.save(state)
+                    continue
+                if output.exists():
+                    entry.update(phase='blocked',reason='Unexpected result directory; not resubmitting')
+                    self.save(state)
+                    continue
+                entry['phase']='verification_submitting'
+                self.save(state)
+                try:
+                    if digest(self.baseline/'observations.json')!=digest(self.obs):
+                        raise RuntimeError('Observation configuration changed since baseline')
+                    if digest(slot/'AGCM.rc')!=digest(self.state_dir/eid/'AGCM.rc'):
+                        raise RuntimeError('Slot configuration changed during run')
+                    print(command(self.verify_command(slot,output),cwd=REPO,env=self.env),end='')
+                    entry['phase']='verifying'
+                except Exception as exc:
+                    entry.update(phase='blocked',reason=str(exc))
+                self.save(state)
+            elif phase=='planned':
+                if execute:
+                    self.start_model(state,eid)
+                else:
+                    print(f'{eid}: pending first submission (dry run)')
+            elif phase=='verifying':
+                status, reason = self.verifier_status(output,jobs)
+                print(f'{eid}: {status}: {reason}')
+                if execute and status=='complete':
+                    try:
+                        result = evaluate(self.config,self.baseline,output)
+                        atomic_json(output/'score.json',result)
+                        atomic_json(output/'logs'/'model_jobs.json',{'job_ids':entry['job_ids'],'slot':entry['slot']})
+                        for jid in entry['job_ids']:
+                            if not str(jid).isdigit():
+                                continue
+                            for log in (slot/f'gcm_run.o{jid}',slot/f'gcm_run.e{jid}',slot/f'slurm-{jid}.out'):
+                                target = output/'logs'/log.name
+                                if log.is_file() and not log.is_symlink() and not target.exists():
+                                    shutil.move(str(log),str(target))
+                        for name in ('proposal.json','reset.log'):
+                            shutil.copy2(self.state_dir/eid/name,output/'logs'/name)
+                        entry.update(phase='complete',score=result['score'])
+                    except Exception as exc:
+                        entry.update(phase='blocked',reason='Scoring/archive: '+str(exc))
+                    self.save(state)
+                elif execute and status=='blocked':
+                    entry.update(phase='blocked',reason=reason)
+                    self.save(state)
+            else:
+                print(f'{eid}: {phase}: uncertain or unstarted operation; manual reconciliation required')
+        return state
+
+    def report(self):
+        state=self.state()
+        baseline_status, reason = self.verifier_status(self.baseline,queue()) if self.baseline.exists() else ('pending','not submitted')
+        print(f'Baseline: {baseline_status}: {reason}')
+        for eid,e in state['experiments'].items():
+            print(f'{eid} {e["slot"]} {e["phase"]} {e.get("score",e.get("reason",""))}')
+        return state
+
+    def rank(self):
+        base = evaluate(self.config,self.baseline,self.baseline)
+        rows = [{'experiment':'EXP001','score':base['score'],'groups':base['groups']}]
+        for eid,e in self.state()['experiments'].items():
+            if e['phase']=='complete':
+                result = evaluate(self.config,self.baseline,self.results/eid)
+                rows.append(dict(experiment=eid,score=result['score'],improvement_pct=result['improvement_pct'],groups=result['groups']))
+        rows.sort(key=lambda x:x['score'])
+        atomic_json(self.state_dir/'leaderboard.json',rows)
+        for r in rows:
+            print(f"{r['experiment']}: {r['score']:.4f}")
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--config',default=str(HERE/'config.json'))
+    sub=p.add_subparsers(dest='action',required=True)
+    sub.add_parser('preflight')
+    sub.add_parser('status')
+    sub.add_parser('rank')
+    for action in ('baseline','submit','advance','watch'):
+        q=sub.add_parser(action)
+        q.add_argument('--execute',action='store_true',help='Permit scheduler and filesystem side effects')
+        if action=='submit':
+            q.add_argument('batch')
+    a=p.parse_args()
+    try:
+        ctl=Controller(read_json(a.config))
+        if a.action=='preflight':
+            ctl.preflight()
+        elif a.action=='status':
+            ctl.report()
+        elif a.action=='rank':
+            with ctl.locked():
+                ctl.rank()
+        elif a.action=='baseline':
+            with ctl.locked():
+                ctl.baseline_submit(a.execute)
+        elif a.action=='submit':
+            with ctl.locked():
+                ctl.submit(a.batch,a.execute)
+        elif a.action=='advance':
+            with ctl.locked():
+                ctl.advance(a.execute)
+        elif a.action=='watch':
+            if not a.execute:
+                p.error('watch needs --execute; use advance for dry run')
+            while True:
+                with ctl.locked():
+                    state=ctl.advance(True)
+                if all(e['phase'] in TERMINAL or e['phase'] not in {'planned','running','verifying'} for e in state['experiments'].values()):
+                    break
+                time.sleep(ctl.config['poll_seconds'])
+    except (ValueError,RuntimeError,OSError,subprocess.CalledProcessError) as exc:
+        print(f'ERROR: {exc}',file=sys.stderr)
+        if isinstance(exc,subprocess.CalledProcessError) and exc.stderr:
+            print(exc.stderr,file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__=='__main__':
+    sys.exit(main())

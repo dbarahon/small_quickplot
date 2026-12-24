@@ -72,7 +72,11 @@ def test_pair_and_cyclic_grid():
     target=a.isel(time=0).assign_coords(lon=[-179.,-89.,1.,91.])
     assert bool(regrid(a.isel(time=0),target).notnull().all())
     assert float(zonal(target).mean())==1
-    assert metrics(target,target+2)['rmse']==2
+    stat=metrics(target,target+2)
+    assert stat['rmse']==2
+    assert stat['centered_rmse']==0
+    assert stat['model_mean']==pytest.approx(1)
+    assert stat['reference_mean']==pytest.approx(3)
 
 
 def test_binary_and_resource_catalog(tmp_path):
@@ -148,3 +152,4 @@ def test_tuning_shared_seasonal_output(tmp_path):
     assert {p.name for p in (out/'plots').glob('*.png')} == {
         f'surf_precip_map_vs_GPCP{profile}_{season}.png'
         for season in ('ANN','JJA') for profile in ('','_profile')}
+

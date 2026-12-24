@@ -1,0 +1,49 @@
+# Five-slot GEOS tuning campaign
+
+The controller submits, monitors, verifies and scores a batch of five existing, independently compiled GEOS installations. An OpenCode agent selects new parameter combinations; the controller performs deterministic execution. No GitHub or compilation is required at runtime.
+
+## Setup
+
+From small_quickplot/tuning_agent, with the approved Python environment and Slurm commands available:
+
+```csh
+python controller.py preflight
+python controller.py baseline
+python controller.py baseline --execute
+```
+
+Review config.json before the first submission. In particular, confirm the five slot names, exact local physics directory, original EXP001 source, reset script, restart directory, initial cap_restart (20090601), CAP.rc END_DATE (20100601), and twelve monthly output files (200906 through 201005). The reference template is results/EXP001/AGCM.rc. The existing reset script is sourced only inside an authorized idle slot, and restored restarts and initial cap_restart are checked. It is destructive to prior slot output, so preserve required data outside the slots.
+
+Verification now includes three SRB surface radiation fields; the original EXP001 configuration is reverified into results/EXP001_reverified without resetting the baseline. This is a one-time, five-job verification. It requires the original monthly model output and identical baseline AGCM.rc. If these are no longer available, recreate the baseline before submitting candidates. Do not score new trials against the old incomplete baseline. Update tuning_observations.json if needed before baseline submission; the same bytes are required for subsequent runs.
+
+The default computational budget is three batches (15 one-year simulations) after the baseline; explicitly approve the initial parameter ranges and budget before running. The controller refuses additional batches and changes to the reference template, registry or campaign config once started. The local physics directory is read-only by agent instruction, not enforced by OS permissions; use an approved account/client and do not grant unnecessary write permissions.
+
+## Run
+
+```csh
+opencode
+```
+
+Start the agent in this directory so it reads AGENTS.md. Ask it to inspect the configuration, baseline and code, select the first five candidates and explain the physical rationale. Do not submit until the range and compute budget are approved. The model and provider settings are those already approved and configured for OpenCode on the HPC system.
+
+Manual/controller commands:
+
+```csh
+python controller.py status
+python controller.py submit batch.json
+python controller.py submit batch.json --execute
+python controller.py watch --execute
+python controller.py rank
+```
+
+The first submit is a dry run. The watch command sleeps between polls; it may be interrupted and restarted without submitting running jobs a second time. Alternatively use advance --execute periodically. On a scheduler submission crash or incomplete/failed job, the controller records or retains an uncertain/blocked state and stops automatic reuse of the slot; reconcile with the scheduler before retrying. Never manually edit the campaign ledger to assume completion.
+
+Runtime state lives in GEOS_tuning/tuning_state (outside the five reusable slots); persistent experiment IDs start after existing EXP numbers. Proposals, run config snapshots and Slurm IDs are recorded before or immediately after submission. Configurations, seasonal plots, summary metrics and score.json live in results/EXPxxx. Models and verification are never started by merely opening OpenCode or running preflight/status.
+
+## Score
+
+Each variable/season uses 0.4 times absolute area-weighted bias plus 0.6 times centered RMSE. Divide by the baseline value of that loss with a small group-specific physical floor. The equal-weight average within each group avoids weighting groups by their number of fields. Annual mean is 50%, each of the four seasons 12.5%. Group weights follow config.json. Lower is better. An error floor can make the baseline total less than one; improvement is computed relative to the actual baseline score.
+
+A candidate requires all 16 configured comparisons for each season, identical reference periods and paired months, and at least 95% of baseline valid-cell count. This checks coverage but does not enforce identical spatial support; diagnose notable changes in MODIS cloud retrieval coverage before relying on ranks. All observations, relative scoring scales and weights remain fixed for a campaign. The 17 figures per season include the extra GPCP profile, up to 85 PNGs per experiment.
+
+The controller has local unit tests using fake files and mocked scheduler calls. Actual GEOS reset, Slurm job chains, CAP configuration and verification need a first live preflight/run on Discover.

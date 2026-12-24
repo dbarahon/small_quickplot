@@ -280,4 +280,10 @@ def metrics(a,b):
         w=w*xr.DataArray(np.diff(edges),dims='lon',coords={'lon':a.lon})
     delta=(a-b).where(mask)
     if not bool(mask.any()): raise ValueError('No overlapping valid cells')
-    return dict(bias=float(delta.weighted(w).mean()),rmse=float(np.sqrt((delta**2).weighted(w).mean())),valid_cells=int(mask.sum()))
+    bias=float(delta.weighted(w).mean())
+    rmse=float(np.sqrt((delta**2).weighted(w).mean()))
+    return dict(bias=bias,rmse=rmse,centered_rmse=float(np.sqrt(max(0.,rmse**2-bias**2))),
+                model_mean=float(a.where(mask).weighted(w).mean()),
+                reference_mean=float(b.where(mask).weighted(w).mean()),
+                valid_cells=int(mask.sum()))
+

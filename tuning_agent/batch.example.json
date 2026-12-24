@@ -1,0 +1,10 @@
+{
+  "approved_ranges_and_budget": false,
+  "experiments": [
+    {"slot": "v1112rc1_c90_t1", "parameters": {"WBFFACTOR": 0.05}, "rationale": "Example only", "physics_check": "Replace with verified reference values and active code path."},
+    {"slot": "v1112rc1_c90_t2", "parameters": {"WBFFACTOR": 0.1}, "rationale": "Example only", "physics_check": "Replace with verified reference values and active code path."},
+    {"slot": "v1112rc1_c90_t3", "parameters": {"AUT_SCALE": 1.5}, "rationale": "Example only", "physics_check": "Replace with verified reference values and active code path."},
+    {"slot": "v1112rc1_c90_t4", "parameters": {"AUT_SCALE_CNV": 1.2}, "rationale": "Example only", "physics_check": "Replace with verified reference values and active code path."},
+    {"slot": "v1112rc1_c90_t5", "parameters": {"ACC_ENH_ICE": 0.8}, "rationale": "Example only", "physics_check": "Replace with verified reference values and active code path."}
+  ]
+}
