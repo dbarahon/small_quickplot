@@ -82,7 +82,7 @@ The code reads GEOS HISTORY metadata and supports standard pressure-level fields
 
 Run after the GEOS experiment and its monthly archive are complete. The tuning launcher runs a restricted model-versus-observation comparison set for one HISTORY collection (default `geosgcm_surf`). The default pairs are defined in `tuning_selection.py`: GPCP precipitation, ISCCP cloud fractions, IIR IWP, MAC-LWP, CERES OLR/OSR and LW/SW cloud forcing, SRB surface radiation, and MODIS effective radii. It does not produce standalone model maps or duplicate reanalysis comparisons. It submits annual and seasonal jobs and archives configuration and Slurm IDs outside the reusable GEOS slot.
 
-Copy `tuning_observations.example.json` to `tuning_observations.json` and set the local MODIS effective-radius and IIR ice-water-path paths. Keep the local file untracked. The mappings assume MODIS radius in micrometers and IIR IWP in g m-2.
+The committed `tuning_observations.json` contains the campaign MODIS effective-radius and IIR ice-water-path mappings. For other installations, copy it or `tuning_observations.example.json` to `tuning_observations.local.json`, edit the paths, and pass `--observations tuning_observations.local.json`. The local override is untracked. The mappings assume MODIS radius in micrometers and IIR IWP in g m-2.
 
 Edit the `SETTINGS` block at the top of `launch_tuning.py` (experiment, output, collection, dates and observations), then run from the repository root:
 

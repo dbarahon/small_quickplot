@@ -1,0 +1,36 @@
+{
+  "verification": {
+    "MODIS_REFF": {
+      "MDSCLDSZWTR:SATSIM": {
+        "path": "/home/dbarahon/nobck/DATA/MODIS/REFF_Month/MYD08_M3_REff.nc",
+        "variable": "Cloud_Effective_Radius_Liquid_Mean_Mean",
+        "units": "um",
+        "mask_gt": 0
+      },
+      "MDSCLDSZICE:SATSIM": {
+        "path": "/home/dbarahon/nobck/DATA/MODIS/REFF_Month/MYD08_M3_REff.nc",
+        "variable": "Cloud_Effective_Radius_Ice_Mean_Mean",
+        "units": "um",
+        "mask_gt": 0
+      }
+    },
+    "IIR_IWP": {
+      "IWP:MOIST": {
+        "path": "/home/dbarahon/nobck/DATA/IIR_L3_GEWEX_Cloud-Standard-V1-00/Ice_Water_Path_Mean_IIR.nc",
+        "variable": "Ice_Water_Path_Mean_IIR",
+        "scale": 0.001,
+        "clip_min": 0,
+        "units": "kg m-2"
+      }
+    }
+  },
+  "tuning_comparisons": {
+    "Q:MOIST": [
+      "ERA5",
+      "MERRA-2"
+    ],
+    "RH2:MOIST": [
+      "ERA5"
+    ]
+  }
+}
