@@ -44,19 +44,23 @@ def test_precip_prefers_total_export():
 
 def test_satsim_radius_metadata():
     class Model:
-        def __init__(self, units):
-            self.data = xr.DataArray([10., 30.], attrs={'units': units})
+        def __init__(self, units, values):
+            self.data = xr.DataArray(values, attrs={'units': units})
 
         def get(self, key, preferred=None):
             return self.data
 
     obs = xr.DataArray([12., 32.], attrs={'units': 'um'})
     for name in ('MDSCLDSZWTR', 'MDSCLDSZICE'):
-        model = Model('1')
-        field = calculate(model, (name, 'SATSIM'))
+        for units in ('1', 'm', ''):
+            model = Model(units, [1.e-5, 3.e-5])
+            field = calculate(model, (name, 'SATSIM'))
+            assert field.attrs['units'] == 'um'
+            assert np.allclose(field.values, [10., 30.])
+            assert np.array_equal(model.data.values, [1.e-5, 3.e-5])
+            assert model.data.attrs['units'] == units
+            assert np.array_equal(compatible(field, obs).values, obs.values)
+        field = calculate(Model('um', [10., 30.]), (name, 'SATSIM'))
+        assert np.array_equal(field.values, [10., 30.])
         assert field.attrs['units'] == 'um'
-        assert np.array_equal(field.values, model.data.values)
-        assert model.data.attrs['units'] == '1'
-        assert np.array_equal(compatible(field, obs).values, obs.values)
-        assert calculate(Model('m'), (name, 'SATSIM')).attrs['units'] == 'm'
-    assert calculate(Model('1'), ('CLDTT', 'SOLAR')).attrs['units'] == '1'
+    assert calculate(Model('1', [.5]), ('CLDTT', 'SOLAR')).attrs['units'] == '1'

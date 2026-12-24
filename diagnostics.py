@@ -38,8 +38,13 @@ def precipitation(a):
 
 def field(source,key,preferred=None):
     a=source.get(key,preferred).copy(deep=False)
-    # GEOS SATSIM registers MODIS effective radii as 1 although COSP returns micrometers.
-    if key in {('MDSCLDSZWTR','SATSIM'),('MDSCLDSZICE','SATSIM')} and not hasattr(source,'entries') and units_text(a.attrs.get('units','')) in ('','1','dimensionless'):
+    # GEOS COSP MODIS returns meters despite legacy SATSIM units='1'; plot micrometers.
+    if (key in {('MDSCLDSZWTR','SATSIM'),('MDSCLDSZICE','SATSIM')}
+            and not hasattr(source,'entries')
+            and units_text(a.attrs.get('units','')) in ('','1','dimensionless','m','meter','meters','metre','metres')):
+        attrs=a.attrs.copy()
+        a=a*1.e6
+        a.attrs=attrs
         a.attrs['units']='um'
     elif not a.attrs.get('units') and key in KNOWN_UNITS: a.attrs['units']=KNOWN_UNITS[key]
     return a
