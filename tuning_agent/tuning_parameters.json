@@ -1,0 +1,1294 @@
+{
+  "schema_version": 1,
+  "source": {
+    "repository": "dbarahon/GEOSgcm_GridComp",
+    "branch": "develop",
+    "path": "GEOSagcm_GridComp/GEOSphysics_GridComp/GEOSmoist_GridComp/GEOS_MGB2_2M_InterfaceMod.F90",
+    "blob_sha": "21848650a020a48207e479845472cd09e028be98",
+    "corroborating_sources": [
+      {
+        "path": "GEOSagcm_GridComp/GEOSphysics_GridComp/GEOSmoist_GridComp/aer_cloud.F90",
+        "blob_sha": "a091ff60b1cc6ea007fc340b48e243ad909cad7a"
+      },
+      {
+        "path": "GEOSagcm_GridComp/GEOSphysics_GridComp/GEOSmoist_GridComp/micro_mg3_0.F90",
+        "blob_sha": "b687bf3cb66020ca9bc07a56de67079f74ee9b91"
+      },
+      {
+        "path": "GEOSagcm_GridComp/GEOSphysics_GridComp/GEOSmoist_GridComp/GF2020_2M_MicrophysicsMod.F90",
+        "blob_sha": "4c9ddef87bb987ba0e79c0db6b588bb9f011e400"
+      }
+    ]
+  },
+  "scope": "Continuous candidate coefficients only; resource selectors and unreviewed parameters are excluded from the writable allowlist.",
+  "bounds_status": "provisional_unvalidated",
+  "selection_policy": {
+    "candidate": "Only the explicitly listed continuous coefficients may be proposed after verifying reference AGCM.rc values, active_if, coupled constraints and approved ranges.",
+    "fixed": "Any key not in parameters is immutable, including all scheme selectors, switches, numerical controls, and review entries.",
+    "review": "Excluded review entries require an explicit registry revision before they can be tuned.",
+    "default": "Default in source when the resource is absent, not the effective value in an existing AGCM.rc. Null means the literal default could not be resolved.",
+    "min_max": "Suggested starting intervals, in native AGCM.rc units; not validated stability limits. Boolean and enum entries use discrete choices. A sentinel default can lie outside the suggested positive interval; preserve the reference regime unless explicitly approved.",
+    "runtime": "Use an immutable reference AGCM.rc as the template for each experiment. Change only explicitly selected entries in parameters; reject unknown keys, booleans, categorical options and out-of-range values. Preserve all other resource lines and model code. Preserve sentinel branches and fixed parameterizations. Verify active_if and constraints against the effective reference configuration before submission.",
+    "units": "Units are the native resource units where established by source use. 'unknown' means the coefficient's physical units could not be confirmed; '1' denotes dimensionless or categorical.",
+    "sampling": "Select one physical-value vector per experiment and keep it constant for its complete one-year simulation. No month-by-month perturbations. Bounds remain provisional and require initial approval; use only approved intervals thereafter.",
+    "log_scale": "CCW_EVAP_EFF and CCI_EVAP_EFF may be sampled logarithmically; BKG_INP_SC_CNV has a zero lower bound and requires linear sampling until a positive-only interval is approved."
+  },
+  "constraints": [
+    {
+      "expression": "MIN_RI <= MAX_RI",
+      "reason": "Ice effective radius lower/upper bounds."
+    },
+    {
+      "expression": "MIN_RL <= MAX_RL",
+      "reason": "Liquid effective radius lower/upper bounds."
+    },
+    {
+      "expression": "MIN_EXP <= MAX_EXP",
+      "reason": "Cloud geometry exponent ordering."
+    },
+    {
+      "expression": "TURNRHCRIT_UP == -1 or (0 < TURNRHCRIT_UP and TURNRHCRIT_UP < TURNRHCRIT)",
+      "reason": "Upper/lower pressure turning points."
+    },
+    {
+      "expression": "0 <= WBFFACTOR <= 1 and WBF_TRANSITION > 0",
+      "reason": "Explicit assertions in interface."
+    },
+    {
+      "expression": "ST_OPTION determines MIN_ST default and suggested range",
+      "reason": "Different stability definitions."
+    },
+    {
+      "expression": "GF2M_MIXED_PHASE_ICE_ONSET_T > thom_2m",
+      "reason": "Preserve finite smooth glaciation transition; inspect actual homogeneous-freezing threshold."
+    },
+    {
+      "expression": "FDROP_SOOT == 0",
+      "reason": "Initial campaign keeps soot immersion disabled."
+    }
+  ],
+  "parameters": {
+    "FAC_RI": {
+      "default": 1,
+      "min": 0.1,
+      "max": 2.0,
+      "type": "real",
+      "units": "1",
+      "group": "large_scale_cloud_and_radiation",
+      "status": "candidate",
+      "description": "Multiplier on ice effective radius supplied to radiation.",
+      "source_calls": [
+        {
+          "line": 370,
+          "variable": "FAC_RI",
+          "default_expression": "1."
+        }
+      ],
+      "interface_usage_lines": [
+        2635
+      ]
+    },
+    "FAC_RL": {
+      "default": 1,
+      "min": 0.1,
+      "max": 2.0,
+      "type": "real",
+      "units": "1",
+      "group": "large_scale_cloud_and_radiation",
+      "status": "candidate",
+      "description": "Multiplier on liquid effective radius supplied to radiation.",
+      "source_calls": [
+        {
+          "line": 371,
+          "variable": "FAC_RL",
+          "default_expression": "1."
+        }
+      ],
+      "interface_usage_lines": [
+        2634
+      ]
+    },
+    "MIN_RI": {
+      "default": 5e-06,
+      "min": 2e-06,
+      "max": 2.5e-05,
+      "type": "real",
+      "units": "m",
+      "group": "large_scale_cloud_and_radiation",
+      "status": "candidate",
+      "description": "Lower ice effective radius limit; also affects snow and graupel limits.",
+      "source_calls": [
+        {
+          "line": 372,
+          "variable": "MIN_RI",
+          "default_expression": "5.e-6"
+        }
+      ],
+      "interface_usage_lines": [
+        1501,
+        2624,
+        2629,
+        2631
+      ]
+    },
+    "MAX_RI": {
+      "default": 0.0001,
+      "min": 6e-05,
+      "max": 0.00015,
+      "type": "real",
+      "units": "m",
+      "group": "large_scale_cloud_and_radiation",
+      "status": "candidate",
+      "description": "Upper ice effective radius limit; also affects snow and graupel limits.",
+      "source_calls": [
+        {
+          "line": 373,
+          "variable": "MAX_RI",
+          "default_expression": "100.e-6"
+        }
+      ],
+      "interface_usage_lines": [
+        1501,
+        2625,
+        2630,
+        2632
+      ]
+    },
+    "MIN_RL": {
+      "default": 2.5e-06,
+      "min": 1e-06,
+      "max": 5e-06,
+      "type": "real",
+      "units": "m",
+      "group": "large_scale_cloud_and_radiation",
+      "status": "candidate",
+      "description": "Lower liquid and rain effective radius limit.",
+      "source_calls": [
+        {
+          "line": 374,
+          "variable": "MIN_RL",
+          "default_expression": "2.5e-6"
+        }
+      ],
+      "interface_usage_lines": [
+        2622,
+        2627
+      ]
+    },
+    "MAX_RL": {
+      "default": 6e-05,
+      "min": 3e-05,
+      "max": 0.0001,
+      "type": "real",
+      "units": "m",
+      "group": "large_scale_cloud_and_radiation",
+      "status": "candidate",
+      "description": "Upper liquid and rain effective radius limit.",
+      "source_calls": [
+        {
+          "line": 375,
+          "variable": "MAX_RL",
+          "default_expression": "60.0e-6"
+        }
+      ],
+      "interface_usage_lines": [
+        2623,
+        2628
+      ]
+    },
+    "CCW_EVAP_EFF": {
+      "default": 0.004,
+      "min": 0.001,
+      "max": 0.016,
+      "type": "real",
+      "units": "unknown",
+      "group": "large_scale_cloud_and_radiation",
+      "status": "candidate",
+      "description": "Liquid evaporation efficiency coefficient.",
+      "source_calls": [
+        {
+          "line": 378,
+          "variable": "CCW_EVAP_EFF",
+          "default_expression": "4.e-3"
+        }
+      ],
+      "interface_usage_lines": [
+        1821
+      ],
+      "note": "Units not established in inspected source; preserve raw AGCM.rc coefficient.",
+      "active_if": "DO_EVAP_SUBL = true",
+      "sampling": "log"
+    },
+    "CCI_EVAP_EFF": {
+      "default": 0.004,
+      "min": 0.001,
+      "max": 0.016,
+      "type": "real",
+      "units": "unknown",
+      "group": "large_scale_cloud_and_radiation",
+      "status": "candidate",
+      "description": "Ice sublimation efficiency coefficient.",
+      "source_calls": [
+        {
+          "line": 379,
+          "variable": "CCI_EVAP_EFF",
+          "default_expression": "4.e-3"
+        }
+      ],
+      "interface_usage_lines": [
+        1822
+      ],
+      "note": "Units not established in inspected source; preserve raw AGCM.rc coefficient.",
+      "active_if": "DO_EVAP_SUBL = true",
+      "sampling": "log"
+    },
+    "ANV_FEXP": {
+      "default": 0.5,
+      "min": 0,
+      "max": 2,
+      "type": "real",
+      "units": "1",
+      "group": "large_scale_cloud_and_radiation",
+      "status": "candidate",
+      "description": "Cloud fraction response exponent in evaporation and sublimation; 0 no CF change, 1 linear.",
+      "source_calls": [
+        {
+          "line": 380,
+          "variable": "ANV_FEXP",
+          "default_expression": "0.5"
+        }
+      ],
+      "interface_usage_lines": [
+        1823
+      ],
+      "note": "Bound is based on source comment; inspect coupled evaporation/sublimation behavior before expanding.",
+      "active_if": "DO_EVAP_SUBL = true"
+    },
+    "MINRHCRIT": {
+      "default": 0.951,
+      "min": 0.6,
+      "max": 0.99,
+      "type": "real",
+      "units": "1",
+      "group": "large_scale_cloud_and_radiation",
+      "status": "candidate",
+      "description": "Minimum critical relative humidity in PDF alpha calculation.",
+      "source_calls": [
+        {
+          "line": 382,
+          "variable": "MINRHCRIT",
+          "default_expression": "9.51e-01"
+        }
+      ],
+      "interface_usage_lines": [
+        1729
+      ]
+    },
+    "TURNRHCRIT": {
+      "default": 791,
+      "min": 650,
+      "max": 950,
+      "type": "real",
+      "units": "hPa",
+      "group": "large_scale_cloud_and_radiation",
+      "status": "candidate",
+      "description": "Lower-tropospheric pressure turning scale for critical relative humidity profile.",
+      "source_calls": [
+        {
+          "line": 383,
+          "variable": "TURNRHCRIT",
+          "default_expression": "791."
+        }
+      ],
+      "interface_usage_lines": [
+        1726
+      ]
+    },
+    "TURNRHCRIT_UP": {
+      "default": 100,
+      "min": 60,
+      "max": 250,
+      "type": "real",
+      "units": "hPa",
+      "group": "large_scale_cloud_and_radiation",
+      "status": "candidate",
+      "description": "Upper-tropospheric turning pressure for critical RH profile; -1 disables reversal.",
+      "source_calls": [
+        {
+          "line": 384,
+          "variable": "TURNRHCRIT_UP",
+          "default_expression": "100."
+        }
+      ],
+      "interface_usage_lines": [
+        1729
+      ],
+      "special_values": [
+        {
+          "value": -1,
+          "meaning": "Disable the upper pressure reversal."
+        }
+      ]
+    },
+    "MIN_ST": {
+      "default": 7,
+      "min": 3,
+      "max": 12,
+      "type": "real",
+      "units": "K",
+      "group": "cloud_geometry",
+      "status": "candidate",
+      "description": "Lower stability threshold for cloud geometry and PDF correction; default 7 for EIS.",
+      "source_calls": [
+        {
+          "line": 412,
+          "variable": "MIN_ST",
+          "default_expression": "7."
+        },
+        {
+          "line": 414,
+          "variable": "MIN_ST",
+          "default_expression": "18."
+        }
+      ],
+      "interface_usage_lines": [
+        1729,
+        2592
+      ],
+      "note": "When ST_OPTION > 0: EIS default 7 K. When ST_OPTION = 0: LTS default 18 K; suggested LTS range 14 to 24 K. The main interval assumes EIS.",
+      "conditional_defaults": [
+        {
+          "when": "ST_OPTION > 0",
+          "default": 7,
+          "min": 3,
+          "max": 12
+        },
+        {
+          "when": "ST_OPTION = 0",
+          "default": 18,
+          "min": 14,
+          "max": 24
+        }
+      ]
+    },
+    "DTST": {
+      "default": 1.282,
+      "min": 0.5,
+      "max": 4,
+      "type": "real",
+      "units": "K",
+      "group": "cloud_geometry",
+      "status": "candidate",
+      "description": "Stability transition width for geometric correction and PDF alpha.",
+      "source_calls": [
+        {
+          "line": 416,
+          "variable": "DTST",
+          "default_expression": "1.282"
+        }
+      ],
+      "interface_usage_lines": [
+        1729,
+        2593
+      ],
+      "note": "The source label contains two leading spaces; use DTST as the canonical AGCM.rc key and check the parser against the existing resource file."
+    },
+    "TMAXLL": {
+      "default": 248.7,
+      "min": 240,
+      "max": 260,
+      "type": "real",
+      "units": "K",
+      "group": "cloud_geometry",
+      "status": "candidate",
+      "description": "Temperature threshold for liquid cloud geometric/PDF correction.",
+      "source_calls": [
+        {
+          "line": 417,
+          "variable": "TMAXLL",
+          "default_expression": "248.7"
+        }
+      ],
+      "interface_usage_lines": [
+        1729,
+        2593
+      ]
+    },
+    "MIN_EXP": {
+      "default": 0.35,
+      "min": 0.15,
+      "max": 1.0,
+      "type": "real",
+      "units": "1",
+      "group": "cloud_geometry",
+      "status": "candidate",
+      "description": "Minimum exponent linking area and volume cloud fraction.",
+      "source_calls": [
+        {
+          "line": 418,
+          "variable": "MIN_EXP",
+          "default_expression": "0.35"
+        }
+      ],
+      "interface_usage_lines": [
+        2593
+      ],
+      "active_if": "USE_CF_GEOM_CORR = true"
+    },
+    "MAX_EXP": {
+      "default": 1,
+      "min": 0.5,
+      "max": 1,
+      "type": "real",
+      "units": "1",
+      "group": "cloud_geometry",
+      "status": "candidate",
+      "description": "Maximum exponent linking area and volume cloud fraction.",
+      "source_calls": [
+        {
+          "line": 419,
+          "variable": "MAX_EXP",
+          "default_expression": "1."
+        }
+      ],
+      "interface_usage_lines": [
+        2593
+      ],
+      "active_if": "USE_CF_GEOM_CORR = true"
+    },
+    "RHC_STRAT_SCALE": {
+      "default": 1,
+      "min": 0.5,
+      "max": 1.5,
+      "type": "real",
+      "units": "1",
+      "group": "cloud_geometry",
+      "status": "candidate",
+      "description": "Scale critical RH/PDF alpha in high-stability conditions.",
+      "source_calls": [
+        {
+          "line": 420,
+          "variable": "RHC_STRAT_SCALE",
+          "default_expression": "1.0"
+        }
+      ],
+      "interface_usage_lines": [
+        1729
+      ]
+    },
+    "UISCALE": {
+      "default": 1,
+      "min": 0.5,
+      "max": 2,
+      "type": "real",
+      "units": "1",
+      "group": "large_scale_microphysics_and_activation",
+      "status": "candidate",
+      "description": "Ice sedimentation velocity multiplier.",
+      "source_calls": [
+        {
+          "line": 427,
+          "variable": "UISCALE",
+          "default_expression": "1.0"
+        }
+      ],
+      "interface_usage_lines": [
+        2088
+      ]
+    },
+    "LIU_MU": {
+      "default": 2,
+      "min": 0.5,
+      "max": 5,
+      "type": "real",
+      "units": "1",
+      "group": "large_scale_microphysics_and_activation",
+      "status": "candidate",
+      "description": "Liu liquid autoconversion dispersion parameter.",
+      "source_calls": [
+        {
+          "line": 428,
+          "variable": "LIU_MU",
+          "default_expression": "2.0"
+        }
+      ],
+      "interface_usage_lines": [
+        2087
+      ]
+    },
+    "NPRE_FRAC": {
+      "default": -1,
+      "min": -1,
+      "max": -0.05,
+      "type": "real",
+      "units": "1",
+      "group": "large_scale_microphysics_and_activation",
+      "status": "candidate",
+      "description": "Preexisting ice factor; negative branch blends convective fraction times magnitude with 0.05 background.",
+      "source_calls": [
+        {
+          "line": 429,
+          "variable": "NPRE_FRAC",
+          "default_expression": "-1.0"
+        }
+      ],
+      "interface_usage_lines": [
+        1390,
+        1391
+      ],
+      "special_values": [
+        {
+          "range": [
+            0,
+            1
+          ],
+          "meaning": "Alternative constant fraction; do not mix with the negative convective-weighted formulation in a continuous sweep."
+        }
+      ],
+      "note": "Suggested interval preserves the negative, convective-fraction-dependent branch. A separate nonnegative constant-fraction experiment changes the formulation."
+    },
+    "AUT_SCALE": {
+      "default": 1.858,
+      "min": 0.8,
+      "max": 3.5,
+      "type": "real",
+      "units": "1",
+      "group": "large_scale_microphysics_and_activation",
+      "status": "candidate",
+      "description": "Scale critical droplet size for drizzle; negative selects a temperature-dependent expression.",
+      "source_calls": [
+        {
+          "line": 431,
+          "variable": "AUT_SCALE",
+          "default_expression": "1.858"
+        }
+      ],
+      "interface_usage_lines": [
+        2239,
+        2240,
+        2242
+      ],
+      "special_values": [
+        {
+          "condition": "value < 0",
+          "meaning": "Alternate temperature-dependent expression; do not include in positive drizzle-size sweep."
+        },
+        {
+          "value": 0,
+          "meaning": "Do not use; alternate branch divides by ABS(AUT_SCALE)."
+        }
+      ]
+    },
+    "TS_AUTO_ICE": {
+      "default": 180,
+      "min": 60,
+      "max": 1200,
+      "type": "real",
+      "units": "s",
+      "group": "large_scale_microphysics_and_activation",
+      "status": "candidate",
+      "description": "Ice autoconversion timescale; nonpositive uses moist timestep.",
+      "source_calls": [
+        {
+          "line": 432,
+          "variable": "TS_AUTO_ICE",
+          "default_expression": "180."
+        }
+      ],
+      "interface_usage_lines": [
+        2092
+      ],
+      "special_values": [
+        {
+          "condition": "value <= 0",
+          "meaning": "Use moist timestep."
+        }
+      ]
+    },
+    "ACC_ENH": {
+      "default": 1,
+      "min": 0.1,
+      "max": 2,
+      "type": "real",
+      "units": "1",
+      "group": "large_scale_microphysics_and_activation",
+      "status": "candidate",
+      "description": "Rain-liquid accretion scaling.",
+      "source_calls": [
+        {
+          "line": 436,
+          "variable": "ACC_ENH",
+          "default_expression": "1.0"
+        }
+      ],
+      "interface_usage_lines": [
+        2084
+      ]
+    },
+    "ACC_ENH_ICE": {
+      "default": 1,
+      "min": 0.1,
+      "max": 2,
+      "type": "real",
+      "units": "1",
+      "group": "large_scale_microphysics_and_activation",
+      "status": "candidate",
+      "description": "Snow-ice accretion scaling in large-scale microphysics.",
+      "source_calls": [
+        {
+          "line": 437,
+          "variable": "MGB2_ACC_ENH_ICE",
+          "default_expression": "1."
+        }
+      ],
+      "interface_usage_lines": [
+        2085
+      ]
+    },
+    "FDROP_DUST": {
+      "default": 0.1,
+      "min": 0,
+      "max": 1,
+      "type": "real",
+      "units": "1",
+      "group": "large_scale_microphysics_and_activation",
+      "status": "candidate",
+      "description": "Fraction of dust incorporated into droplets for immersion freezing.",
+      "source_calls": [
+        {
+          "line": 439,
+          "variable": "FDROP_DUST",
+          "default_expression": "0.5"
+        }
+      ],
+      "interface_usage_lines": [
+        1441
+      ],
+      "active_if": "Interactive aerosol nucleation or convective ice nucleation active",
+      "physical_limits": {
+        "min": 0,
+        "max": 1
+      }
+    },
+    "MINCDNC": {
+      "default": 25.0,
+      "min": 0.0,
+      "max": 75.0,
+      "type": "real",
+      "units": "cm^-3",
+      "group": "large_scale_microphysics_and_activation",
+      "status": "candidate",
+      "description": "Minimum nucleated droplet concentration near PBL; weighted by nonconvective fraction.",
+      "source_calls": [
+        {
+          "line": 441,
+          "variable": "MINCDNC",
+          "default_expression": "25.0"
+        }
+      ],
+      "interface_usage_lines": [
+        1448
+      ],
+      "note": "AGCM.rc value is in cm^-3; the interface converts to m^-3 internally."
+    },
+    "LCCIRRUS": {
+      "default": 500,
+      "min": 100,
+      "max": 1500,
+      "type": "real",
+      "units": "m",
+      "group": "large_scale_microphysics_and_activation",
+      "status": "candidate",
+      "description": "Characteristic length of high-frequency gravity waves; active for WSUB_OPTION=0.",
+      "source_calls": [
+        {
+          "line": 443,
+          "variable": "LCCIRRUS",
+          "default_expression": "500.0"
+        }
+      ],
+      "interface_usage_lines": [
+        1265
+      ],
+      "active_if": "WSUB_OPTION = 0"
+    },
+    "PTR_WSUB": {
+      "default": 75,
+      "min": 50,
+      "max": 125,
+      "type": "real",
+      "units": "hPa",
+      "group": "large_scale_microphysics_and_activation",
+      "status": "candidate",
+      "description": "Pressure threshold for tapering subgrid vertical velocity to prior.",
+      "source_calls": [
+        {
+          "line": 445,
+          "variable": "PTR_WSUB",
+          "default_expression": "75."
+        }
+      ],
+      "interface_usage_lines": [
+        1304
+      ],
+      "active_if": "Taper call is unconditional after WSUB selection in the interface; effect depends on pressure profile."
+    },
+    "DUST_INFAC": {
+      "default": 1,
+      "min": 0.1,
+      "max": 1,
+      "type": "real",
+      "units": "1",
+      "group": "large_scale_microphysics_and_activation",
+      "status": "candidate",
+      "description": "Heterogeneous dust active fraction/scaling.",
+      "source_calls": [
+        {
+          "line": 447,
+          "variable": "DUST_INFAC",
+          "default_expression": "1.0"
+        }
+      ],
+      "interface_usage_lines": [
+        1441
+      ]
+    },
+    "BC_INFAC": {
+      "default": 0.05,
+      "min": 0,
+      "max": 0.5,
+      "type": "real",
+      "units": "1",
+      "group": "large_scale_microphysics_and_activation",
+      "status": "candidate",
+      "description": "Heterogeneous black carbon active fraction/scaling.",
+      "source_calls": [
+        {
+          "line": 448,
+          "variable": "BC_INFAC",
+          "default_expression": "0.05"
+        }
+      ],
+      "interface_usage_lines": [
+        1441
+      ]
+    },
+    "ORG_INFAC": {
+      "default": 1,
+      "min": 0,
+      "max": 1,
+      "type": "real",
+      "units": "1",
+      "group": "large_scale_microphysics_and_activation",
+      "status": "candidate",
+      "description": "Heterogeneous organic aerosol active fraction/scaling.",
+      "source_calls": [
+        {
+          "line": 449,
+          "variable": "ORG_INFAC",
+          "default_expression": "1.0"
+        }
+      ],
+      "interface_usage_lines": [
+        1441
+      ]
+    },
+    "SS_INFAC": {
+      "default": 1,
+      "min": 0,
+      "max": 1,
+      "type": "real",
+      "units": "1",
+      "group": "large_scale_microphysics_and_activation",
+      "status": "candidate",
+      "description": "Sea salt ice nucleation scaling.",
+      "source_calls": [
+        {
+          "line": 450,
+          "variable": "SS_INFAC",
+          "default_expression": "1.0"
+        }
+      ],
+      "interface_usage_lines": [
+        1441
+      ]
+    },
+    "URSCALE": {
+      "default": 1,
+      "min": 0.5,
+      "max": 2,
+      "type": "real",
+      "units": "1",
+      "group": "large_scale_microphysics_and_activation",
+      "status": "candidate",
+      "description": "Rain sedimentation velocity multiplier.",
+      "source_calls": [
+        {
+          "line": 452,
+          "variable": "URSCALE",
+          "default_expression": "1.0"
+        }
+      ],
+      "interface_usage_lines": [
+        2089
+      ]
+    },
+    "DCS": {
+      "default": 0.0002657,
+      "min": 0.00015,
+      "max": 0.0005,
+      "type": "real",
+      "units": "m",
+      "group": "large_scale_microphysics_and_activation",
+      "status": "candidate",
+      "description": "Ice-snow separation diameter.",
+      "source_calls": [
+        {
+          "line": 453,
+          "variable": "DCS",
+          "default_expression": "2.657e-04"
+        }
+      ],
+      "interface_usage_lines": []
+    },
+    "WBFFACTOR": {
+      "default": 0.05,
+      "min": 0.005,
+      "max": 1.0,
+      "type": "real",
+      "units": "1",
+      "group": "large_scale_microphysics_and_activation",
+      "status": "candidate",
+      "description": "Background WBF efficiency; code asserts 0 <= value <= 1.",
+      "source_calls": [
+        {
+          "line": 461,
+          "variable": "WBFFACTOR",
+          "default_expression": "0.05"
+        }
+      ],
+      "interface_usage_lines": [],
+      "code_limits": {
+        "min": 0,
+        "max": 1
+      }
+    },
+    "WBF_TRANSITION": {
+      "default": 0.01,
+      "min": 0.002,
+      "max": 0.05,
+      "type": "real",
+      "units": "1",
+      "group": "large_scale_microphysics_and_activation",
+      "status": "candidate",
+      "description": "Convective fraction e-folding scale for WBF efficiency.",
+      "source_calls": [
+        {
+          "line": 463,
+          "variable": "WBF_TRANSITION",
+          "default_expression": "0.01"
+        }
+      ],
+      "interface_usage_lines": [],
+      "active_if": "WBF_MODE = 2; verify mode-specific behavior",
+      "code_limits": {
+        "exclusive_min": 0
+      }
+    },
+    "SC_ND_ALPHA": {
+      "default": 1,
+      "min": 0.25,
+      "max": 2,
+      "type": "real",
+      "units": "1",
+      "group": "convective_number",
+      "status": "candidate",
+      "description": "Shallow/SHOC-EDMF activation number scaling; implementation clips to [0,1].",
+      "source_calls": [
+        {
+          "line": 490,
+          "variable": "SC_ND_ALPHA",
+          "default_expression": "1.0"
+        }
+      ],
+      "interface_usage_lines": [
+        1502
+      ],
+      "active_if": "Shallow convection or SHOC-EDMF contribution present",
+      "code_limits": {
+        "min": 0,
+        "max": 1
+      }
+    },
+    "SC_ND_EPS": {
+      "default": 0,
+      "min": 0,
+      "max": 0.01,
+      "type": "real",
+      "units": "m^-1",
+      "group": "convective_number",
+      "status": "candidate",
+      "description": "Shallow convective vertical number depletion coefficient.",
+      "source_calls": [
+        {
+          "line": 491,
+          "variable": "SC_ND_EPS",
+          "default_expression": "0.0"
+        }
+      ],
+      "interface_usage_lines": [
+        1502
+      ],
+      "active_if": "Shallow convection or SHOC-EDMF contribution present"
+    },
+    "SC_RL_NUM": {
+      "default": 1e-05,
+      "min": 5e-06,
+      "max": 2e-05,
+      "type": "real",
+      "units": "m",
+      "group": "convective_number",
+      "status": "candidate",
+      "description": "Characteristic shallow convective droplet radius for number closure.",
+      "source_calls": [
+        {
+          "line": 492,
+          "variable": "SC_RL_NUM",
+          "default_expression": "10.e-6"
+        }
+      ],
+      "interface_usage_lines": [
+        1503
+      ],
+      "active_if": "Shallow convection or SHOC-EDMF contribution present"
+    },
+    "SC_RI_NUM": {
+      "default": 1e-05,
+      "min": 5e-06,
+      "max": 3e-05,
+      "type": "real",
+      "units": "m",
+      "group": "convective_number",
+      "status": "candidate",
+      "description": "Characteristic shallow convective ice radius for number closure.",
+      "source_calls": [
+        {
+          "line": 493,
+          "variable": "SC_RI_NUM",
+          "default_expression": "10.e-6"
+        }
+      ],
+      "interface_usage_lines": [
+        1503
+      ],
+      "active_if": "Shallow convection or SHOC-EDMF contribution present"
+    },
+    "MIN_CNV_RL": {
+      "default": 2e-06,
+      "min": 1e-06,
+      "max": 5e-06,
+      "type": "real",
+      "units": "m",
+      "group": "convective_number",
+      "status": "candidate",
+      "description": "Minimum convective liquid radius limiting number from mass.",
+      "source_calls": [
+        {
+          "line": 494,
+          "variable": "MIN_CNV_RL",
+          "default_expression": "2.e-6"
+        }
+      ],
+      "interface_usage_lines": [
+        1558
+      ]
+    },
+    "MIN_CNV_RI": {
+      "default": 1e-05,
+      "min": 5e-06,
+      "max": 2.5e-05,
+      "type": "real",
+      "units": "m",
+      "group": "convective_number",
+      "status": "candidate",
+      "description": "Minimum convective ice radius limiting number from mass.",
+      "source_calls": [
+        {
+          "line": 495,
+          "variable": "MIN_CNV_RI",
+          "default_expression": "10.e-6"
+        }
+      ],
+      "interface_usage_lines": [
+        1561
+      ]
+    },
+    "DROPSZCNV": {
+      "default": 2.76e-05,
+      "min": 1.5e-05,
+      "max": 4.5e-05,
+      "type": "real",
+      "units": "m",
+      "group": "convective_number",
+      "status": "candidate",
+      "description": "Convective droplet volume radius for legacy detrainment number closure.",
+      "source_calls": [
+        {
+          "line": 496,
+          "variable": "DROPSZCNV",
+          "default_expression": "27.6e-6"
+        }
+      ],
+      "interface_usage_lines": [
+        1500
+      ],
+      "active_if": "USE_CUP_2M_MOISTURE = false"
+    },
+    "ICESZCNV_SC": {
+      "default": 1.248,
+      "min": 0.7,
+      "max": 2,
+      "type": "real",
+      "units": "1",
+      "group": "convective_number",
+      "status": "candidate",
+      "description": "Convective ice effective-radius scaling for legacy detrainment number closure.",
+      "source_calls": [
+        {
+          "line": 497,
+          "variable": "ICESZCNV_SC",
+          "default_expression": "1.248"
+        }
+      ],
+      "interface_usage_lines": [
+        1500
+      ],
+      "active_if": "USE_CUP_2M_MOISTURE = false"
+    },
+    "ICE_AUTO_TSC_CNV": {
+      "default": 180,
+      "min": 60,
+      "max": 1200,
+      "type": "real",
+      "units": "s",
+      "group": "GF2M",
+      "status": "candidate",
+      "description": "Convective ice autoconversion timescale.",
+      "source_calls": [
+        {
+          "line": 505,
+          "variable": "ICE_AUTO_TSC_CNV",
+          "default_expression": "180."
+        }
+      ],
+      "interface_usage_lines": [],
+      "active_if": "USE_CUP_2M_MOISTURE = true; verify parent mode and call path"
+    },
+    "DCS_CNV": {
+      "default": 0.00035,
+      "min": 0.00015,
+      "max": 0.0006,
+      "type": "real",
+      "units": "m",
+      "group": "GF2M",
+      "status": "candidate",
+      "description": "Convective ice-snow critical diameter.",
+      "source_calls": [
+        {
+          "line": 506,
+          "variable": "DCS_CNV",
+          "default_expression": "350.e-6"
+        }
+      ],
+      "interface_usage_lines": [],
+      "active_if": "USE_CUP_2M_MOISTURE = true; verify parent mode and call path"
+    },
+    "ACC_ENH_CNV": {
+      "default": 1,
+      "min": 0.1,
+      "max": 2,
+      "type": "real",
+      "units": "1",
+      "group": "GF2M",
+      "status": "candidate",
+      "description": "Convective rain-liquid accretion efficiency.",
+      "source_calls": [
+        {
+          "line": 507,
+          "variable": "ACC_ENH_CNV",
+          "default_expression": "1."
+        }
+      ],
+      "interface_usage_lines": [],
+      "active_if": "USE_CUP_2M_MOISTURE = true; verify parent mode and call path"
+    },
+    "AUT_SCALE_CNV": {
+      "default": 1,
+      "min": 0.1,
+      "max": 3,
+      "type": "real",
+      "units": "1",
+      "group": "GF2M",
+      "status": "candidate",
+      "description": "Convective liquid autoconversion scaling.",
+      "source_calls": [
+        {
+          "line": 508,
+          "variable": "AUT_SCALE_CNV",
+          "default_expression": "1."
+        }
+      ],
+      "interface_usage_lines": [],
+      "active_if": "USE_CUP_2M_MOISTURE = true; verify parent mode and call path"
+    },
+    "BKG_INP_SC_CNV": {
+      "default": 0.1,
+      "min": 0,
+      "max": 1,
+      "type": "real",
+      "units": "1",
+      "group": "GF2M",
+      "status": "candidate",
+      "description": "Background convective ice nucleating particle source scaling.",
+      "source_calls": [
+        {
+          "line": 523,
+          "variable": "BKG_INP_SC_CNV",
+          "default_expression": "0.1"
+        }
+      ],
+      "interface_usage_lines": [],
+      "active_if": "USE_CUP_2M_MOISTURE = true; verify parent mode and call path"
+    },
+    "GF2M_HOM_NEW_ICE_DIAM": {
+      "default": 4e-05,
+      "min": 1e-05,
+      "max": 8e-05,
+      "type": "real",
+      "units": "m",
+      "group": "GF2M",
+      "status": "candidate",
+      "description": "Effective diameter for converting homogeneous freezing mass into new ice number; implementation floors diameter at 5 microns.",
+      "source_calls": [
+        {
+          "line": 528,
+          "variable": "GF2M_HOM_NEW_ICE_DIAM",
+          "default_expression": "40.0e-6"
+        }
+      ],
+      "interface_usage_lines": [
+        1210,
+        1869,
+        2582
+      ],
+      "note": "Number diagnosed from mass scales approximately as inverse diameter cubed for fixed density; use conservative changes.",
+      "active_if": "USE_CUP_2M_MOISTURE = true; verify parent mode and call path",
+      "code_limits": {
+        "effective_min": 5e-06
+      }
+    },
+    "GF2M_MIXED_PHASE_ICE_ONSET_T": {
+      "default": 243.15,
+      "min": 239.15,
+      "max": 253.15,
+      "type": "real",
+      "units": "K",
+      "group": "GF2M",
+      "status": "candidate",
+      "description": "Onset of smooth retained liquid-to-ice leak; full transition at homogeneous freezing threshold.",
+      "source_calls": [
+        {
+          "line": 532,
+          "variable": "GF2M_MIXED_PHASE_ICE_ONSET_T",
+          "default_expression": "243.15"
+        }
+      ],
+      "interface_usage_lines": [],
+      "active_if": "USE_CUP_2M_MOISTURE = true; verify parent mode and call path",
+      "note": "GF2020_2M_MicrophysicsMod.F90 defines thom_2m = 238.15 K and clamps onset above it; suggested interval starts 1 K above that threshold."
+    }
+  },
+  "source_counts": {
+    "active_calls": 106,
+    "unique_keys": 101,
+    "fixed": 37,
+    "candidate": 52,
+    "review": 12,
+    "mapl_get_resource_calls": 105,
+    "esmf_config_get_attribute_calls": 1
+  },
+  "counts": {
+    "tunable": 52,
+    "excluded": 49,
+    "excluded_fixed": 37,
+    "excluded_review": 12
+  },
+  "excluded_parameters": {
+    "MGVERSION": "fixed",
+    "WSUB_OPTION": "fixed",
+    "USE_NCLOUD_CLIM": "fixed",
+    "CONTRAIL_PDF_OPTION": "fixed",
+    "PDFSHAPE": "fixed",
+    "DO_EVAP_SUBL": "fixed",
+    "USE_BERGERON": "fixed",
+    "DO_UPD_CLD": "fixed",
+    "RHC_OPTION": "fixed",
+    "MAKE_SNOW_ICE": "fixed",
+    "PRECIPRAD": "fixed",
+    "USE_AREA": "fixed",
+    "USE_OMEGA": "fixed",
+    "USE_RRTMG_IRRAD": "fixed",
+    "USE_RRTMG_SORAD": "fixed",
+    "USE_CF_GEOM_CORR": "fixed",
+    "ST_OPTION": "fixed",
+    "USE_AV_V": "fixed",
+    "CCNPARAM": "fixed",
+    "INPARAM": "fixed",
+    "ImmersionPARAM": "fixed",
+    "FDROP_SOOT": "fixed",
+    "MTIME": "review",
+    "QCVAR_CST": "review",
+    "DT_MICRO": "fixed",
+    "WBF_MODE": "fixed",
+    "ND_CST": "fixed",
+    "NI_CST": "fixed",
+    "NG_CST": "fixed",
+    "MUI_CST": "review",
+    "SED_STEP_SC": "fixed",
+    "DEBUG_MAMnet": "fixed",
+    "DEBUG_MAMnet_I": "fixed",
+    "DEBUG_MAMnet_J": "fixed",
+    "SECOND_HYSTPDF": "review",
+    "USE_CUP_2M_MOISTURE": "fixed",
+    "DEBUG_GF2M": "fixed",
+    "GF2M_USE_CORRECTOR": "fixed",
+    "GF2M_W_OPTION": "fixed",
+    "GF2M_PLIQ_EFF_OPTION": "review",
+    "GF2M_DET_SCALE": "review",
+    "GF2M_C1D_SCALE": "review",
+    "GF2M_TOP_DET_SCALE": "review",
+    "GF2M_DET_LEVEL_AVERAGE": "review",
+    "GF2M_USE_PARENT_OPERATOR": "review",
+    "GF2M_ACTIVATE_ABOVE_CLOUD_BASE": "fixed",
+    "GF2M_USE_CDNC_INCREMENT": "fixed",
+    "USE_AEROSOL_NN": "review",
+    "DBZ_LIQUID_SKIN": "review"
+  },
+  "initial_search_parameters": [
+    "AUT_SCALE",
+    "AUT_SCALE_CNV",
+    "WBFFACTOR",
+    "DCS",
+    "MINRHCRIT",
+    "TURNRHCRIT",
+    "MINCDNC",
+    "DCS_CNV",
+    "ACC_ENH_CNV",
+    "MIN_ST",
+    "MIN_EXP",
+    "ACC_ENH_ICE",
+    "BKG_INP_SC_CNV",
+    "TS_AUTO_ICE"
+  ],
+  "initial_search_note": "Previous sampling list retained where present in this registry. CCNTUNING is omitted because it was absent from the source registry. Initial search list is a suggested subset, not a requirement to vary all coefficients simultaneously."
+}
