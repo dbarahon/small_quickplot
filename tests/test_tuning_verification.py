@@ -40,3 +40,23 @@ def test_precip_prefers_total_export():
     result=calculate(Source(),'precip')
     assert np.isclose(result.item(),4.0)
     assert result.attrs['units']=='mm/day'
+
+
+def test_satsim_radius_metadata():
+    class Model:
+        def __init__(self, units):
+            self.data = xr.DataArray([10., 30.], attrs={'units': units})
+
+        def get(self, key, preferred=None):
+            return self.data
+
+    obs = xr.DataArray([12., 32.], attrs={'units': 'um'})
+    for name in ('MDSCLDSZWTR', 'MDSCLDSZICE'):
+        model = Model('1')
+        field = calculate(model, (name, 'SATSIM'))
+        assert field.attrs['units'] == 'um'
+        assert np.array_equal(field.values, model.data.values)
+        assert model.data.attrs['units'] == '1'
+        assert np.array_equal(compatible(field, obs).values, obs.values)
+        assert calculate(Model('m'), (name, 'SATSIM')).attrs['units'] == 'm'
+    assert calculate(Model('1'), ('CLDTT', 'SOLAR')).attrs['units'] == '1'
