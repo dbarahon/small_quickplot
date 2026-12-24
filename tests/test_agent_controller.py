@@ -26,17 +26,22 @@ class AgentTests(unittest.TestCase):
         self.cfg['season_weights']={'ANN':1.}
         initial=self.root/'initial'
         initial.mkdir()
-        (initial/'cap_restart').write_text('20090601 000000\n')
+        (initial/'cap_restart').write_text('20090510 000000\n')
         (initial/'moist_internal_rst').write_text('restart')
         slot=self.root/self.cfg['slots'][0]
         slot.mkdir()
         (slot/'CAP.rc').write_text('END_DATE: 20100601 000000\n')
+        archive=self.root/self.cfg['baseline_source']/self.cfg['collection']
+        archive.mkdir(parents=True)
+        for month in ['200906','200907','200908','200909','200910','200911','200912',
+                      '201001','201002','201003','201004','201005']:
+            (archive/f'baseline.geosgcm_surf.monthly.{month}.nc4').write_bytes(b'data')
         self.ctl=c.Controller(self.cfg)
         self.ctl.state_dir.mkdir()
         self.ctl.template.parent.mkdir(parents=True,exist_ok=True)
         self.ctl.template.write_text('CLDMICR_OPTION: MGB2_2M\nMGVERSION: 3\n')
         self.ctl.obs.write_text('{}')
-        self.ctl.reset_script.parent.mkdir()
+        self.ctl.reset_script.parent.mkdir(exist_ok=True)
         self.ctl.reset_script.write_text('echo done\n')
         self.slot=self.ctl.slots[0]
         for name in ('AGCM.rc','GEOSgcm.x','HISTORY.rc','gcm_run.j'):
@@ -62,17 +67,18 @@ class AgentTests(unittest.TestCase):
             'months':[200906],'reference_period':['200906','201005'],'climatology':False,
             'metrics':{'bias':bias,'rmse':rmse,'valid_cells':count,'model_mean':242,'reference_mean':240}}]})
 
-    def test_dates_inferred_from_restart_and_cap(self):
+    def test_dates_inferred_from_baseline_archive(self):
         self.assertNotIn('begdate',self.cfg)
         self.assertNotIn('enddate',self.cfg)
         self.assertEqual(self.ctl.months[0],'200906')
         self.assertEqual(self.ctl.months[-1],'201005')
         self.assertEqual(self.ctl.final_date,'20100601')
-        (self.ctl.restart_dir/'cap_restart').write_text('20120901 000000\n')
-        (self.slot/'CAP.rc').write_text('END_DATE: 20130901 000000\n')
+        (self.ctl.restart_dir/'cap_restart').write_text('20090510 120000\n')
+        (self.slot/'CAP.rc').write_text('END_DATE: 20100610 120000\n')
         other=c.Controller(self.cfg)
-        self.assertEqual(other.months[0],'201209')
-        self.assertEqual(other.months[-1],'201308')
+        self.assertEqual(other.months,self.ctl.months)
+        self.assertEqual(other.final_date,'20100610')
+        other.check_slot(self.slot)
         self.assertEqual(other.baseline,self.root/'results'/'EXP001')
 
     def test_scoring_coverage_and_missing(self):
@@ -117,6 +123,9 @@ class AgentTests(unittest.TestCase):
         for f in dest.iterdir():
             f.write_bytes(b'nonempty')
         self.assertTrue(self.ctl.complete_model(self.slot)[0])
+        # An extra initial spin-up month is not part of verification.
+        (dest/'slot.geosgcm_surf.monthly.200905.nc4').write_bytes(b'data')
+        self.assertTrue(self.ctl.complete_model(self.slot)[0])
         (self.slot/'cap_restart').write_text('20100501 000000\n')
         self.assertFalse(self.ctl.complete_model(self.slot)[0])
 
@@ -147,4 +156,5 @@ class AgentTests(unittest.TestCase):
 
 if __name__=='__main__':
     unittest.main()
+
 

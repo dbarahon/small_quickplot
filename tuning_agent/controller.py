@@ -92,30 +92,11 @@ def job_states(ids):
     return result
 
 
-def months_between(begin, end):
-    month = dt.datetime.strptime(begin,'%Y%m')
-    last = dt.datetime.strptime(end,'%Y%m')
-    result = []
-    while month <= last:
-        result.append(month.strftime('%Y%m'))
-        month = dt.datetime(month.year+(month.month==12),month.month%12+1,1)
-    return result, month.strftime('%Y%m%d')
-
-
-def campaign_dates(initial_restart, cap_file):
-    start = dt.datetime.strptime(restart_stamp(initial_restart),'%Y%m%d')
-    cap = Path(cap_file).read_text()
-    match = re.search(r'(?mi)^\s*END_DATE\s*:\s*(\d{8})(?:\s+(\d{6}))?',cap)
+def cap_end_date(cap_file):
+    match = re.search(r'(?mi)^\s*END_DATE\s*:\s*(\d{8})(?:\s+(\d{6}))?',Path(cap_file).read_text())
     if not match:
         raise ValueError(f'Cannot read END_DATE: {cap_file}')
-    end = dt.datetime.strptime(match[1],'%Y%m%d')
-    if start.day!=1 or end.day!=1 or (match[2] and match[2]!='000000') or end<=start:
-        raise ValueError('Initial restart and CAP END_DATE must delimit full calendar months')
-    last = end-dt.timedelta(days=1)
-    months, final = months_between(start.strftime('%Y%m'),last.strftime('%Y%m'))
-    if len(months)!=12:
-        raise ValueError(f'Expected one year; cap_restart and CAP.rc define {len(months)} months')
-    return months, final
+    return match[1]
 
 
 def monthly_inventory(slot, collection):
@@ -152,7 +133,11 @@ class Controller:
         self.restart_dir = Path(config['restart_dir']).resolve()
         self.obs = (REPO/config['observations']).resolve()
         self.registry = read_json(HERE/'tuning_parameters.json')
-        self.months, self.final_date = campaign_dates(self.restart_dir/'cap_restart', self.slots[0]/'CAP.rc')
+        inventory = monthly_inventory(self.baseline_source, config['collection'])
+        self.months = sorted(inventory)
+        if not self.months:
+            raise ValueError(f'No monthly output in {self.baseline_source/config["collection"]}')
+        self.final_date = cap_end_date(self.slots[0]/'CAP.rc')
         if self.baseline_source in self.slots or any(p.is_relative_to(s) for p in (self.results,self.state_dir,self.baseline,self.template,self.reset_script) for s in self.slots):
             raise ValueError('Baseline, reset script, state and reference template must be outside reusable slots')
         if not self.baseline.is_relative_to(self.results):
@@ -197,9 +182,7 @@ class Controller:
         for other in [*self.slots,self.baseline_source]:
             if other!=slot and re.search(r'(?<![\w])'+re.escape(other.name)+r'(?![\w])',script):
                 raise ValueError(f'{slot.name}/gcm_run.j references another slot: {other.name}')
-        cap = (slot/'CAP.rc').read_text()
-        m = re.search(r'(?mi)^\s*END_DATE\s*:\s*(\d{8})(?:\s+(\d{6}))?',cap)
-        if not m or m[1]!=self.final_date or (m[2] and m[2]!='000000'):
+        if cap_end_date(slot/'CAP.rc')!=self.final_date:
             raise ValueError(f'{slot.name}: CAP.rc END_DATE must be {self.final_date}')
 
     def preflight(self):
@@ -213,9 +196,7 @@ class Controller:
         for exe in ('tcsh','sbatch','squeue','sacct'):
             if not shutil.which(exe):
                 raise ValueError('Required executable missing: '+exe)
-        reference_stamp = restart_stamp(self.restart_dir/'cap_restart')
-        if reference_stamp != self.months[0]+'01':
-            raise ValueError(f'Initial cap_restart is {reference_stamp}, expected {self.months[0]}01')
+        restart_stamp(self.restart_dir/'cap_restart')
         for slot in self.slots:
             self.check_slot(slot)
             for name in ('CAP.rc','HISTORY.rc'):
@@ -229,14 +210,15 @@ class Controller:
 
     def complete_model(self,slot):
         inv = monthly_inventory(slot,self.config['collection'])
-        if set(inv)!=set(self.months):
-            return False, 'missing/extra monthly output: '+','.join(sorted(set(inv)^set(self.months)))
-        if any(len(v)!=1 for v in inv.values()):
+        missing = set(self.months)-set(inv)
+        if missing:
+            return False, 'missing monthly output: '+','.join(sorted(missing))
+        if any(len(inv[month])!=1 for month in self.months):
             return False, 'duplicate monthly output'
         path = slot/'cap_restart'
         if not path.is_file() or restart_stamp(path)!=self.final_date:
             return False, 'final cap_restart date not reached'
-        return True,'all twelve months and final cap_restart present'
+        return True,f'all {len(self.months)} reference months and final cap_restart present'
 
     def verify_command(self,source,output,refresh=False):
         cmd = [sys.executable,str(REPO/'launch_tuning.py'),'--experiment',str(source),
@@ -611,4 +593,5 @@ def main():
 
 if __name__=='__main__':
     sys.exit(main())
+
 

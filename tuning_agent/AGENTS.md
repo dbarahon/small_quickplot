@@ -9,7 +9,7 @@ Operate the five existing compiled installations through controller.py. The camp
 - Identify the effective reference AGCM.rc settings and source defaults, active_if conditions, coupled constraints, sentinel regimes, and physical meaning before selecting coefficients. All unlisted settings are immutable. Never change schemes or switches (MGVERSION, INPARAM, CCNPARAM, ImmersionPARAM, WSUB_OPTION, PDFSHAPE, WBF_MODE, USE_CUP_2M_*, FDROP_SOOT, or any other excluded parameter).
 - The 52 candidate coefficients have provisional bounds. Obtain user approval of the initial ranges and the batch/compute budget before setting approved_ranges_and_budget=true in a proposal. Do not set it on your own. No per-batch approval is required within that approved budget and scope.
 - Confirm the updated EXP001 baseline is complete using controller.py baseline. If the original output still exists, refresh its verification in results/EXP001 with baseline --execute after receiving approval. Never reset that source.
-- Read run dates from the initial cap_restart and CAP.rc; do not change them. Copy initial restarts once using the reset procedure before each run. Use one fixed physical-value vector per one-year experiment; do not perturb parameters monthly. Use the immutable EXP001 reference as the base for every candidate; explicitly list every coefficient differing from it.
+- Discover verification months from the original EXP001 geosgcm_surf monthly archive; do not infer them from the initial cap_restart or CAP.rc dates. Do not change the cloned run dates or require calendar-month boundaries. Copy initial restarts once using the reset procedure before each run. Use one fixed physical-value vector per one-year experiment; do not perturb parameters monthly. Use the immutable EXP001 reference as the base for every candidate; explicitly list every coefficient differing from it.
 
 ## Batch cycle
 
@@ -27,4 +27,5 @@ Priority weights: TOA radiation 30%, SRB surface radiation 20%, ISCCP cloud frac
 ## Reporting
 
 One concise line per stage and experiment: selected changes and reason, submitted job ID, completion state, verification state, score and change from baseline. Provide the next batch decision and the significant physical trade-offs. Do not expose credentials or unrelated files.
+
 
