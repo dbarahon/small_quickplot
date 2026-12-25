@@ -207,6 +207,71 @@ class Controller:
     def save(self,state):
         atomic_json(self.state_path,state)
 
+    def batch_limit(self,state):
+        limit = self.config['max_batches']
+        if type(limit) is not int or limit<1:
+            raise ValueError('max_batches must be a positive integer')
+        if state['batches'] and state['batches'][0]['config']['max_batches']!=limit:
+            raise ValueError('Initial max_batches changed; use the extend command')
+        for extension in state.get('budget_extensions',[]):
+            extra = extension.get('additional_batches')
+            if (type(extra) is not int or extra<1
+                    or extension.get('previous_max_batches')!=limit
+                    or extension.get('batches_completed')!=limit
+                    or extension.get('max_batches')!=limit+extra):
+                raise ValueError('Invalid campaign budget extension history')
+            limit += extra
+        if len(state['batches'])>limit:
+            raise ValueError('Campaign has exceeded its authorized budget')
+        return limit
+
+    def check_campaign_inputs(self,state):
+        if not state['batches']:
+            return
+        first = state['batches'][0]
+        if first['template_sha256']!=digest(self.template) or first['registry_sha256']!=digest(HERE/'tuning_parameters.json'):
+            raise ValueError('Template or registry changed since campaign start; stop for review')
+        if first.get('reset_sha256')!=digest(self.reset_script) or first.get('initial_cap_sha256')!=digest(self.restart_dir/'cap_restart'):
+            raise ValueError('Reset script or initial cap_restart changed; stop for review')
+        if first.get('observations_sha256')!=digest(self.obs):
+            raise ValueError('Observation configuration changed since campaign start; stop for review')
+        if first.get('config')!=self.config or first.get('months')!=self.months or first.get('final_date')!=self.final_date:
+            raise ValueError('Campaign config changed; stop for review')
+
+    def extend(self,batches,execute):
+        state = self.state()
+        if type(batches) is not int or batches<1:
+            raise ValueError('Additional batches must be a positive integer')
+        if not state['batches']:
+            raise ValueError('No existing campaign to extend')
+        self.check_campaign_inputs(state)
+        limit = self.batch_limit(state)
+        if len(state['batches'])!=limit:
+            raise ValueError('Use the remaining authorized batches before extending the budget')
+        expected = [eid for batch in state['batches'] for eid in batch['experiments']]
+        if (len(expected)!=5*limit or len(set(expected))!=len(expected)
+                or set(expected)!=set(state['experiments'])
+                or any(e['phase']!='complete' for e in state['experiments'].values())):
+            raise ValueError('All authorized experiments must be verified and complete before extension')
+        jobs = queue()
+        if any(slot_jobs(s,jobs) for s in self.slots):
+            raise ValueError('A reusable slot still has active jobs')
+        status, reason = self.verifier_status(self.baseline,jobs)
+        if status!='complete':
+            raise ValueError('Baseline verification not complete: '+reason)
+        evaluate(self.config,self.baseline,self.baseline)
+        print(f'Campaign budget: {limit} -> {limit+batches} batches; {5*batches} additional experiments')
+        if not execute:
+            print('Dry run; no state change or job submission')
+            return
+        state.setdefault('budget_extensions',[]).append({
+            'previous_max_batches':limit,'additional_batches':batches,
+            'max_batches':limit+batches,'batches_completed':len(state['batches']),
+            'created':dt.datetime.now(dt.timezone.utc).isoformat(),
+            'approved_by':getpass.getuser()})
+        self.save(state)
+        print('Budget extended; existing experiments and configuration unchanged; no jobs submitted')
+
     def check_slot(self,slot):
         if slot not in self.slots or slot.resolve()!=slot or not slot.is_dir():
             raise ValueError('Not an authorized slot: '+str(slot))
@@ -344,15 +409,9 @@ class Controller:
         if len(proposals)!=5 or {p.get('slot') for p in proposals}!={s.name for s in self.slots}:
             raise ValueError('Batch must contain exactly one proposal for each configured slot')
         state = self.state()
-        if state['batches']:
-            first = state['batches'][0]
-            if first['template_sha256']!=digest(self.template) or first['registry_sha256']!=digest(HERE/'tuning_parameters.json'):
-                raise ValueError('Template or registry changed since campaign start; stop for review')
-            if first.get('reset_sha256')!=digest(self.reset_script) or first.get('initial_cap_sha256')!=digest(self.restart_dir/'cap_restart'):
-                raise ValueError('Reset script or initial cap_restart changed; stop for review')
-            if first.get('config')!=self.config or first.get('months')!=self.months or first.get('final_date')!=self.final_date:
-                raise ValueError('Campaign config changed; stop for review')
-        if len(state['batches'])>=self.config['max_batches']:
+        self.check_campaign_inputs(state)
+        limit = self.batch_limit(state)
+        if len(state['batches'])>=limit:
             raise ValueError('Campaign batch limit reached')
         if any(e['phase']!='complete' for e in state['experiments'].values()):
             raise ValueError('Previous experiments are not all verified and complete; inspect state')
@@ -391,6 +450,7 @@ class Controller:
                         'months':self.months,
                         'final_date':self.final_date,
                         'approved_ranges_and_budget':True,
+                         'authorized_max_batches':limit,
                         'created':dt.datetime.now(dt.timezone.utc).isoformat(),
                         'template_sha256':digest(self.template),
                         'registry_sha256':digest(HERE/'tuning_parameters.json'),
@@ -642,10 +702,11 @@ class Controller:
             rows.append(row)
         return dict(updated=dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'),
                     months=self.months,groups=list(self.config['groups']),
-                    batches=len(state['batches']),max_batches=self.config['max_batches'],experiments=rows)
+                    batches=len(state['batches']),max_batches=self.batch_limit(state),experiments=rows)
 
     def report(self,publish=False):
         snapshot = self.progress_snapshot()
+        print(f"Campaign: {snapshot['batches']}/{snapshot['max_batches']} authorized batches used")
         for row in snapshot['experiments']:
             progress = row.get('progress',{})
             count = len(progress.get('available_months',[]))
@@ -692,11 +753,13 @@ def main():
     sub.add_parser('status')
     sub.add_parser('report')
     sub.add_parser('rank')
-    for action in ('baseline','submit','advance','watch','recover'):
+    for action in ('baseline','submit','advance','watch','recover','extend'):
         q=sub.add_parser(action)
         q.add_argument('--execute',action='store_true',help='Permit scheduler and filesystem side effects')
         if action=='submit':
             q.add_argument('batch')
+        elif action=='extend':
+            q.add_argument('--batches',type=int,required=True,help='Additional five-experiment batches')
     a=p.parse_args()
     try:
         ctl=Controller(read_json(a.config))
@@ -718,6 +781,11 @@ def main():
         elif a.action=='submit':
             with ctl.locked():
                 ctl.submit(a.batch,a.execute)
+                if a.execute:
+                    ctl.publish_progress()
+        elif a.action=='extend':
+            with ctl.locked():
+                ctl.extend(a.batches,a.execute)
                 if a.execute:
                     ctl.publish_progress()
         elif a.action=='recover':
@@ -750,5 +818,6 @@ def main():
 
 if __name__=='__main__':
     sys.exit(main())
+
 
 
