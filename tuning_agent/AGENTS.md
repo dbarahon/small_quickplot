@@ -18,7 +18,7 @@ Operate the five existing compiled installations through controller.py in the de
 3. Run controller.py watch --execute, or periodically run advance --execute. Use status for a short report. Do not treat an empty squeue as success; require scheduler accounting, completed monthly archive and final cap_restart. If an operation is blocked or uncertain, inspect logs and report it immediately: identify the experiment, job IDs, failed Slurm state or exit code, missing/duplicate months and relevant log evidence. Continue monitoring the other runs; never score an incomplete run or automatically reset or resubmit.
 4. Once all five experiments are verified and scored, run controller.py rank. Inspect score.json details, maps and seasonal summaries, emphasizing the stated group weights. Read the corresponding physics code to formulate explanations.
 5. Select the next five combinations based on the fixed baseline, best candidate, geographic bias patterns, seasons, sensitivities and trade-offs. Include exploratory trials when appropriate. Avoid duplicate vectors; do not replace a strong candidate solely on a small improvement.
-6. Stop after max_batches, on serious stability or missing-data issues, if no improvement justifies additional compute, or when the user stops the campaign. Do not increase the budget.
+6. Stop at the effective authorized batch limit reported by controller.py status, on serious stability or missing-data issues, if no improvement justifies additional compute, or when the user stops the campaign. Only the user may explicitly execute the extend command after the current budget is exhausted and all experiments are complete. Read status on resumption; config.json max_batches remains the initial budget.
 
 ## Scoring
 
