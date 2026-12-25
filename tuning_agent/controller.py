@@ -19,7 +19,7 @@ from contextlib import contextmanager
 
 from score import evaluate
 from write_agcm import write_agcm
-from reporting import write_dashboard
+from reporting import write_dashboard, public_snapshot
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
@@ -704,8 +704,9 @@ class Controller:
                     months=self.months,groups=list(self.config['groups']),
                     batches=len(state['batches']),max_batches=self.batch_limit(state),experiments=rows)
 
-    def report(self,publish=False):
-        snapshot = self.progress_snapshot()
+    def report(self,publish=False,internal=False):
+        raw = self.progress_snapshot()
+        snapshot = raw if internal and not publish else public_snapshot(raw)
         print(f"Campaign: {snapshot['batches']}/{snapshot['max_batches']} authorized batches used")
         for row in snapshot['experiments']:
             progress = row.get('progress',{})
@@ -716,21 +717,22 @@ class Controller:
             detail = (f' score={score:.4f}' if score is not None else '')
             if improvement is not None:
                 detail += f' improvement={improvement:+.1f}%'
-            print(f"{row['experiment']} {row['slot']} {row['phase']} {count}/{len(self.months)} months"
+            print(f"{row['experiment']}"+(f" {row['slot']}" if internal and not publish else "")
+                  + f" {row['phase']} {count}/{len(self.months)} months"
                   + (' jobs='+','.join(row['job_ids']) if row.get('job_ids') else '')
                   + detail + (' '+row['reason'] if row.get('reason') else ''))
             if row['phase']=='blocked' and progress.get('missing_months'):
                 print('  Missing months: '+','.join(progress['missing_months']))
         if publish:
-            write_dashboard(snapshot,self.results/'dashboard')
-            print(f'Dashboard: {self.results/"dashboard"/"index.html"}')
+            write_dashboard(raw,self.results/'dashboard')
+            print('Dashboard updated')
         return snapshot
 
     def publish_progress(self):
         try:
             self.report(publish=True)
-        except Exception as exc:
-            print(f'WARNING: Dashboard update failed: {exc}',file=sys.stderr)
+        except Exception:
+            print('WARNING: Dashboard update failed; check internal status and local files',file=sys.stderr)
 
     def rank(self):
         base = evaluate(self.config,self.baseline,self.baseline)
@@ -750,7 +752,8 @@ def main():
     p.add_argument('--config',default=str(HERE/'config.json'))
     sub=p.add_subparsers(dest='action',required=True)
     sub.add_parser('preflight')
-    sub.add_parser('status')
+    status_parser = sub.add_parser('status')
+    status_parser.add_argument('--internal',action='store_true',help='Show private scheduler and diagnostic details')
     sub.add_parser('report')
     sub.add_parser('rank')
     for action in ('baseline','submit','advance','watch','recover','extend'):
@@ -766,7 +769,7 @@ def main():
         if a.action=='preflight':
             ctl.preflight()
         elif a.action=='status':
-            ctl.report()
+            ctl.report(internal=a.internal)
         elif a.action=='report':
             with ctl.locked():
                 ctl.report(publish=True)
@@ -809,6 +812,9 @@ def main():
                     break
                 time.sleep(ctl.config['poll_seconds'])
     except (ValueError,RuntimeError,OSError,subprocess.CalledProcessError) as exc:
+        if a.action=='report' or (a.action=='status' and not a.internal):
+            print('ERROR: Report unavailable; use status --internal for private diagnostics',file=sys.stderr)
+            return 1
         print(f'ERROR: {exc}',file=sys.stderr)
         if isinstance(exc,subprocess.CalledProcessError) and exc.stderr:
             print(exc.stderr,file=sys.stderr)
@@ -818,6 +824,7 @@ def main():
 
 if __name__=='__main__':
     sys.exit(main())
+
 
 
 
