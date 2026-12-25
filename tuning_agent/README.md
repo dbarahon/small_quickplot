@@ -24,7 +24,7 @@ Review config.json before the first submission. In particular, confirm the five 
 
 Verification now includes three SRB surface radiation fields; the original EXP001 configuration is reverified in place in results/EXP001 without resetting the baseline. This is a one-time, five-job verification. It requires the original monthly model output and identical baseline AGCM.rc. If these are no longer available, recreate the baseline before submitting candidates. Do not score new trials against the old incomplete baseline. The explicit launcher --refresh validates terminal previous jobs, preserves AGCM/CAP/HISTORY snapshots, archives previous verification metadata in logs/previous_verification.json and replaces the seasonal plots and summaries in the same result directory. Refresh is forbidden after campaign submissions begin. Update tuning_observations.json if needed before baseline submission; the same bytes are required for subsequent runs.
 
-The default computational budget is three batches (15 one-year simulations) after the baseline; explicitly approve the initial parameter ranges and budget before running. The controller refuses additional batches and changes to the reference template, registry or campaign config once started. The local physics directory is read-only by agent instruction, not enforced by OS permissions; use an approved account/client and do not grant unnecessary write permissions.
+The default computational budget is three batches (15 one-year simulations) after the baseline; explicitly approve the initial parameter ranges and budget before running. The controller refuses batches beyond the authorized limit and changes to the reference template, registry or campaign config once started. The original max_batches in config.json remains fixed; any user-approved extension is recorded separately in campaign.json. The local physics directory is read-only by agent instruction, not enforced by OS permissions; use an approved account/client and do not grant unnecessary write permissions.
 
 ## Run
 
@@ -47,11 +47,23 @@ python controller.py report
 
 The first submit is a dry run. The watch command sleeps between polls; it may be interrupted and restarted without submitting running jobs a second time. Alternatively use advance --execute periodically. On a scheduler submission crash or incomplete/failed job, the controller records or retains an uncertain/blocked state and stops automatic reuse of the slot; reconcile with the scheduler before retrying. Never manually edit the campaign ledger to assume completion.
 
+## Extend a completed campaign
+
+After all authorized batches are complete, the user may approve additional batches without changing config.json or resetting campaign state:
+
+```csh
+python controller.py extend --batches 3
+python controller.py extend --batches 3 --execute
+python controller.py status
+```
+
+The first command is a dry run. The second records authorization for three additional five-experiment batches; it does not submit any jobs. The controller checks that the existing budget is exhausted, experiment records are complete, slots are idle and campaign inputs remain unchanged. Resume OpenCode with the expanded budget shown by status. The agent must not execute extensions without explicit user approval; the user should run the command directly.
+
 Runtime state lives in GEOS_tuning/tuning_state (outside the five reusable slots); persistent experiment IDs start after existing EXP numbers. Proposals, run config snapshots and Slurm IDs are recorded before or immediately after submission. Configurations, seasonal plots, summary metrics and score.json live in results/EXPxxx. Models and verification are never started by merely opening OpenCode or running preflight/status.
 
 ## Progress and failure reporting
 
-Status prints the experiment, slot, phase, available/expected monthly file count, tracked job IDs, score and failure reason. Missing or duplicate reference months, unsuccessful terminal Slurm accounting, absent final restart, incomplete verification or invalid scores block the experiment. Missing months are listed explicitly; other experiments may finish, but a blocked trial is never scored or automatically reset, and a new batch requires manual review. A nonempty file is only a preliminary archive check: corrupt fields or missing coverage must fail verification.
+Status prints the used and authorized batch counts, experiment, slot, phase, available/expected monthly file count, tracked job IDs, score and failure reason. Missing or duplicate reference months, unsuccessful terminal Slurm accounting, absent final restart, incomplete verification or invalid scores block the experiment. Missing months are listed explicitly; other experiments may finish, but a blocked trial is never scored or automatically reset, and a new batch requires manual review. A nonempty file is only a preliminary archive check: corrupt fields or missing coverage must fail verification.
 
 Report generates results/dashboard/index.html, progress.json and scores.png (once scores exist). The same files are replaced after each executed submission/advance/watch poll, using no additional per-poll files. The plot shows score history and group loss differences from EXP001; negative group differences are improvements. The dashboard is static, with a two-minute browser refresh. Copy these files to a private FTP directory, or to a locally mounted web directory if one exists. A plain FTP server transfers files but does not necessarily serve a web page; download and open index.html locally if there is no HTTP access. The controller does not send FTP credentials or upload anything. Republish the files as needed; the remote copy cannot update itself.
 
